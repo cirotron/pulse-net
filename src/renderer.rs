@@ -1,0 +1,771 @@
+use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
+use std::fs;
+use tiny_skia::{
+    Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Rect, Stroke, StrokeDash,
+    Transform,
+};
+
+use crate::collector::{format_bps, InterfaceData, ScaleMode, HISTORY_LEN};
+
+pub const TOP_BAR_HEIGHT: f32 = 30.0;
+pub const CARD_PAD: f32 = 8.0;
+pub const CARD_HEIGHT: f32 = 205.0;
+
+pub fn ideal_window_height(num_graphs: usize) -> u32 {
+    let n = num_graphs.max(1) as f32;
+    (TOP_BAR_HEIGHT + CARD_PAD + n * (CARD_HEIGHT + CARD_PAD)).round() as u32
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemeMode {
+    DarkMrtg,
+    ClassicLightMrtg,
+}
+
+impl ThemeMode {
+    pub fn toggle(self) -> Self {
+        match self {
+            ThemeMode::DarkMrtg => ThemeMode::ClassicLightMrtg,
+            ThemeMode::ClassicLightMrtg => ThemeMode::DarkMrtg,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeMode::DarkMrtg => "Oscuro",
+            ThemeMode::ClassicLightMrtg => "Clásico MRTG Claro",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct HitRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl HitRect {
+    pub fn contains(&self, px: f32, py: f32) -> bool {
+        px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
+    }
+}
+
+pub struct ScalePopupState {
+    pub is_open: bool,
+    pub anchor_y: f32,
+    pub custom_input: String,
+}
+
+impl ScalePopupState {
+    pub fn new() -> Self {
+        Self {
+            is_open: false,
+            anchor_y: 40.0,
+            custom_input: String::new(),
+        }
+    }
+}
+
+struct Palette {
+    window_bg: Color,
+    card_bg: Color,
+    card_border: Color,
+    plot_bg: Color,
+    yaxis_zone_bg: Color,
+    yaxis_zone_border: Color,
+    grid_line: Color,
+    ceil_line: Color,
+    text_primary: (u8, u8, u8),
+    text_muted: (u8, u8, u8),
+    text_accent: (u8, u8, u8),
+    rx_fill: Color,
+    rx_stroke: Color,
+    rx_text: (u8, u8, u8),
+    tx_stroke: Color,
+    tx_text: (u8, u8, u8),
+    hd_fill: Color,
+    hd_stroke: Color,
+    hd_text: (u8, u8, u8),
+    popup_bg: Color,
+    popup_border: Color,
+    popup_active_bg: Color,
+}
+
+impl Palette {
+    fn for_theme(theme: ThemeMode) -> Self {
+        match theme {
+            ThemeMode::DarkMrtg => Self {
+                window_bg: Color::from_rgba8(11, 17, 32, 255),
+                card_bg: Color::from_rgba8(20, 29, 49, 255),
+                card_border: Color::from_rgba8(51, 65, 85, 255),
+                plot_bg: Color::from_rgba8(13, 20, 36, 255),
+                yaxis_zone_bg: Color::from_rgba8(30, 41, 59, 190),
+                yaxis_zone_border: Color::from_rgba8(56, 189, 248, 120),
+                grid_line: Color::from_rgba8(51, 65, 85, 200),
+                ceil_line: Color::from_rgba8(239, 68, 68, 235),
+                text_primary: (241, 245, 249),
+                text_muted: (148, 163, 184),
+                text_accent: (56, 189, 248),
+                rx_fill: Color::from_rgba8(0, 204, 0, 125),
+                rx_stroke: Color::from_rgba8(34, 235, 94, 255),
+                rx_text: (52, 211, 153),
+                tx_stroke: Color::from_rgba8(59, 130, 246, 255),
+                tx_text: (96, 165, 250),
+                hd_fill: Color::from_rgba8(245, 158, 11, 55),
+                hd_stroke: Color::from_rgba8(250, 204, 21, 230),
+                hd_text: (250, 204, 21),
+                popup_bg: Color::from_rgba8(15, 23, 42, 250),
+                popup_border: Color::from_rgba8(56, 189, 248, 255),
+                popup_active_bg: Color::from_rgba8(3, 105, 161, 220),
+            },
+            ThemeMode::ClassicLightMrtg => Self {
+                window_bg: Color::from_rgba8(235, 235, 235, 255),
+                card_bg: Color::from_rgba8(248, 248, 248, 255),
+                card_border: Color::from_rgba8(180, 180, 180, 255),
+                plot_bg: Color::from_rgba8(255, 255, 255, 255),
+                yaxis_zone_bg: Color::from_rgba8(232, 240, 250, 255),
+                yaxis_zone_border: Color::from_rgba8(100, 150, 210, 200),
+                grid_line: Color::from_rgba8(190, 190, 190, 255),
+                ceil_line: Color::from_rgba8(220, 0, 0, 255),
+                text_primary: (20, 20, 20),
+                text_muted: (85, 85, 85),
+                text_accent: (0, 80, 160),
+                rx_fill: Color::from_rgba8(0, 204, 0, 185),
+                rx_stroke: Color::from_rgba8(0, 145, 0, 255),
+                rx_text: (0, 135, 0),
+                tx_stroke: Color::from_rgba8(0, 0, 255, 255),
+                tx_text: (0, 0, 215),
+                hd_fill: Color::from_rgba8(234, 138, 0, 65),
+                hd_stroke: Color::from_rgba8(210, 110, 0, 235),
+                hd_text: (180, 83, 9),
+                popup_bg: Color::from_rgba8(252, 252, 252, 255),
+                popup_border: Color::from_rgba8(0, 90, 180, 255),
+                popup_active_bg: Color::from_rgba8(205, 228, 255, 255),
+            },
+        }
+    }
+}
+
+pub struct MrtgRenderer {
+    font_bytes: Vec<u8>,
+    pub pixmap: Pixmap,
+    pub x11_bgra_buf: Vec<u8>,
+    pub yaxis_hitboxes: Vec<HitRect>,
+    pub card_hitboxes: Vec<(HitRect, String)>,
+    pub popup_item_hitboxes: Vec<(HitRect, ScaleMode)>,
+    pub popup_box_hitbox: Option<HitRect>,
+}
+
+impl MrtgRenderer {
+    pub fn new(width: u32, height: u32) -> Self {
+        let font_candidates = [
+            "/usr/share/fonts/truetype/ubuntu/UbuntuMono-R.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
+        ];
+        let mut font_bytes = Vec::new();
+        for path in font_candidates {
+            if let Ok(bytes) = fs::read(path) {
+                font_bytes = bytes;
+                break;
+            }
+        }
+
+        let w = width.max(320);
+        let h = height.max(180);
+        let pixmap = Pixmap::new(w, h).expect("No se pudo crear Pixmap 2D");
+        let x11_bgra_buf = vec![0u8; (w * h * 4) as usize];
+
+        Self {
+            font_bytes,
+            pixmap,
+            x11_bgra_buf,
+            yaxis_hitboxes: Vec::new(),
+            card_hitboxes: Vec::new(),
+            popup_item_hitboxes: Vec::new(),
+            popup_box_hitbox: None,
+        }
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) {
+        let w = width.max(320);
+        let h = height.max(180);
+        if self.pixmap.width() != w || self.pixmap.height() != h {
+            if let Some(p) = Pixmap::new(w, h) {
+                self.pixmap = p;
+                self.x11_bgra_buf.resize((w * h * 4) as usize, 0);
+            }
+        }
+    }
+
+    pub fn render(
+        &mut self,
+        interfaces: &[&InterfaceData],
+        scale_mode: ScaleMode,
+        theme: ThemeMode,
+        show_half_duplex_total: bool,
+        filter_label: &str,
+        popup: &ScalePopupState,
+    ) {
+        self.yaxis_hitboxes.clear();
+        self.card_hitboxes.clear();
+        self.popup_item_hitboxes.clear();
+        self.popup_box_hitbox = None;
+
+        let pal = Palette::for_theme(theme);
+        self.pixmap.fill(pal.window_bg);
+
+        let w = self.pixmap.width() as f32;
+        let h = self.pixmap.height() as f32;
+
+        // Barra superior de estado y atajos
+        self.fill_rect(0.0, 0.0, w, TOP_BAR_HEIGHT, pal.card_bg);
+        self.stroke_line(0.0, TOP_BAR_HEIGHT, w, TOP_BAR_HEIGHT, pal.card_border, 1.0, false);
+
+        let header_left = format!(
+            "MRTG-Rust  |  {}  |  Escala: {}",
+            filter_label,
+            scale_mode.label()
+        );
+        self.draw_text(&header_left, 10.0, 8.0, 13.0, pal.text_primary);
+
+        let header_right = format!(
+            "[Doble Clic] Solo 1/Todas  [Clic Eje Y] Escala  [H] Half-Duplex: {}  [T] Tema: {}",
+            if show_half_duplex_total { "ON" } else { "OFF" },
+            theme.label()
+        );
+        let right_w = self.measure_text(&header_right, 11.5);
+        if w - right_w - 10.0 > 360.0 {
+            self.draw_text(&header_right, w - right_w - 10.0, 9.0, 11.5, pal.text_muted);
+        }
+
+        if interfaces.is_empty() {
+            self.draw_text(
+                "No hay interfaces de red activas para mostrar.",
+                20.0,
+                TOP_BAR_HEIGHT + 30.0,
+                15.0,
+                pal.text_primary,
+            );
+            self.sync_bgra_buffer();
+            return;
+        }
+
+        // Alto fijo constante por tarjeta: el gráfico NUNCA se estira al ocultar el resto
+        for (idx, iface) in interfaces.iter().enumerate() {
+            let y0 = TOP_BAR_HEIGHT + CARD_PAD + (idx as f32) * (CARD_HEIGHT + CARD_PAD);
+            if y0 + 50.0 > h {
+                break;
+            }
+            let card_w = w - CARD_PAD * 2.0;
+            self.card_hitboxes.push((
+                HitRect {
+                    x: CARD_PAD,
+                    y: y0,
+                    w: card_w,
+                    h: CARD_HEIGHT,
+                },
+                iface.name.clone(),
+            ));
+            self.render_interface_panel(
+                iface,
+                CARD_PAD,
+                y0,
+                card_w,
+                CARD_HEIGHT,
+                scale_mode,
+                show_half_duplex_total,
+                &pal,
+            );
+        }
+
+        if popup.is_open {
+            self.render_scale_popup(popup, scale_mode, &pal, w, h);
+        }
+
+        self.sync_bgra_buffer();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_interface_panel(
+        &mut self,
+        iface: &InterfaceData,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        scale_mode: ScaleMode,
+        show_half_duplex_total: bool,
+        pal: &Palette,
+    ) {
+        self.fill_rect(x, y, w, h, pal.card_bg);
+        self.stroke_rect(x, y, w, h, pal.card_border, 1.0);
+
+        let ceil_bps = iface.effective_ceiling_bps(scale_mode);
+        let max_bytes_per_sec = ceil_bps / 8.0;
+
+        let wifi_extra = if iface.is_wifi {
+            let sig = iface
+                .signal_dbm
+                .map(|d| format!("{d} dBm"))
+                .unwrap_or_else(|| "-".to_string());
+            format!(
+                " | SSID: {} ({}, PHY {:.0}M)",
+                iface.ssid, sig, iface.tx_phy_mbps
+            )
+        } else {
+            String::new()
+        };
+
+        let title_left = format!(
+            "[{}] {} — {}{}",
+            if iface.is_up { "UP" } else { "DOWN" },
+            iface.name,
+            iface.duplex.label(),
+            wifi_extra
+        );
+        self.draw_text(&title_left, x + 10.0, y + 6.0, 13.0, pal.text_primary);
+
+        let title_right = format!(
+            "[▾ 100% Escala = {} (MaxBytes: {:.1} MB/s)]",
+            format_bps(ceil_bps),
+            max_bytes_per_sec / 1_000_000.0
+        );
+        let tr_w = self.measure_text(&title_right, 12.5);
+        if w - tr_w - 12.0 > 260.0 {
+            let badge_x = x + w - tr_w - 14.0;
+            self.draw_text(&title_right, badge_x + 4.0, y + 6.0, 12.5, pal.text_accent);
+            self.yaxis_hitboxes.push(HitRect {
+                x: badge_x,
+                y: y + 2.0,
+                w: tr_w + 10.0,
+                h: 22.0,
+            });
+        }
+
+        let footer_h = if iface.duplex.is_shared_medium() && show_half_duplex_total {
+            52.0
+        } else {
+            38.0
+        };
+        let plot_left = x + 114.0;
+        let plot_right = x + w - 14.0;
+        let plot_top = y + 26.0;
+        let plot_bottom = (y + h - footer_h).max(plot_top + 40.0);
+        let plot_w = (plot_right - plot_left).max(40.0);
+        let plot_h = (plot_bottom - plot_top).max(30.0);
+
+        // Zona izquierda del eje Y (clickeable para cambiar la escala)
+        let yaxis_rect = HitRect {
+            x: x + 4.0,
+            y: plot_top - 4.0,
+            w: plot_left - x - 8.0,
+            h: plot_h + 18.0,
+        };
+        self.fill_rect(
+            yaxis_rect.x,
+            yaxis_rect.y,
+            yaxis_rect.w,
+            yaxis_rect.h,
+            pal.yaxis_zone_bg,
+        );
+        self.stroke_rect(
+            yaxis_rect.x,
+            yaxis_rect.y,
+            yaxis_rect.w,
+            yaxis_rect.h,
+            pal.yaxis_zone_border,
+            1.0,
+        );
+        self.yaxis_hitboxes.push(yaxis_rect);
+
+        self.draw_text(
+            "▾ Clic: Escala",
+            yaxis_rect.x + 6.0,
+            plot_bottom + 2.0,
+            10.5,
+            pal.text_accent,
+        );
+
+        // Fondo del área de trazado
+        self.fill_rect(plot_left, plot_top, plot_w, plot_h, pal.plot_bg);
+
+        // Líneas horizontales de escala (0%, 25%, 50%, 75%, 100%)
+        for pct in [0u32, 25, 50, 75, 100] {
+            let py = plot_top + plot_h * (1.0 - (pct as f32) / 100.0);
+            let is_ceil = pct == 100;
+            let color = if is_ceil { pal.ceil_line } else { pal.grid_line };
+            let width = if is_ceil { 1.5 } else { 1.0 };
+            let dashed = pct != 0;
+            self.stroke_line(plot_left, py, plot_right, py, color, width, dashed);
+
+            let bps_at_pct = ceil_bps * ((pct as f64) / 100.0);
+            let lbl = format!("{:>3}% {:>7}", pct, short_bps(bps_at_pct));
+            let txt_col = if is_ceil {
+                (239, 68, 68)
+            } else {
+                pal.text_primary
+            };
+            self.draw_text(&lbl, yaxis_rect.x + 5.0, py - 6.0, 11.5, txt_col);
+        }
+
+        // Grilla vertical de tiempo (cada 60 muestras = 1 minuto, dirección growright)
+        for step in (0..HISTORY_LEN).step_by(60) {
+            let px = plot_left + (step as f32 / (HISTORY_LEN - 1) as f32) * plot_w;
+            self.stroke_line(px, plot_top, px, plot_bottom, pal.grid_line, 1.0, true);
+            let mins_ago = (HISTORY_LEN - 1 - step) / 60;
+            let t_lbl = if mins_ago == 0 {
+                "0m".to_string()
+            } else {
+                format!("-{}m", mins_ago)
+            };
+            self.draw_text(&t_lbl, px - 8.0, plot_bottom + 2.0, 10.5, pal.text_muted);
+        }
+
+        let n = iface.history.len();
+        if n > 1 {
+            let mut rx_pts = Vec::with_capacity(n);
+            let mut tx_pts = Vec::with_capacity(n);
+            let mut hd_pts = Vec::with_capacity(n);
+
+            for (i, sample) in iface.history.iter().enumerate() {
+                let px = plot_left + (i as f32 / (HISTORY_LEN - 1) as f32) * plot_w;
+                let rx_ratio = (sample.rx_bps / ceil_bps).clamp(0.0, 1.0) as f32;
+                let tx_ratio = (sample.tx_bps / ceil_bps).clamp(0.0, 1.0) as f32;
+                let hd_ratio = ((sample.rx_bps + sample.tx_bps) / ceil_bps).clamp(0.0, 1.0) as f32;
+
+                rx_pts.push((px, plot_top + plot_h * (1.0 - rx_ratio)));
+                tx_pts.push((px, plot_top + plot_h * (1.0 - tx_ratio)));
+                hd_pts.push((px, plot_top + plot_h * (1.0 - hd_ratio)));
+            }
+
+            if iface.duplex.is_shared_medium() && show_half_duplex_total {
+                self.fill_area_under_curve(&hd_pts, plot_bottom, pal.hd_fill);
+                self.stroke_polyline(&hd_pts, pal.hd_stroke, 1.4, true);
+            }
+
+            self.fill_area_under_curve(&rx_pts, plot_bottom, pal.rx_fill);
+            self.stroke_polyline(&rx_pts, pal.rx_stroke, 1.6, false);
+            self.stroke_polyline(&tx_pts, pal.tx_stroke, 1.8, false);
+        }
+
+        self.stroke_rect(plot_left, plot_top, plot_w, plot_h, pal.card_border, 1.0);
+
+        let (rx_max, rx_avg, rx_cur) = iface.stats_rx();
+        let (tx_max, tx_avg, tx_cur) = iface.stats_tx();
+
+        let leg_y1 = plot_bottom + 14.0;
+        let rx_line = format!(
+            "■ RX (Bajada):    Máx: {:>10} ({:>5.1}%)   Prom: {:>10} ({:>5.1}%)   Actual: {:>10} ({:>5.1}%)",
+            format_bps(rx_max),
+            (rx_max / ceil_bps) * 100.0,
+            format_bps(rx_avg),
+            (rx_avg / ceil_bps) * 100.0,
+            format_bps(rx_cur),
+            (rx_cur / ceil_bps) * 100.0,
+        );
+        self.draw_text(&rx_line, plot_left, leg_y1, 12.0, pal.rx_text);
+
+        let leg_y2 = leg_y1 + 13.0;
+        let tx_line = format!(
+            "━ TX (Subida):    Máx: {:>10} ({:>5.1}%)   Prom: {:>10} ({:>5.1}%)   Actual: {:>10} ({:>5.1}%)",
+            format_bps(tx_max),
+            (tx_max / ceil_bps) * 100.0,
+            format_bps(tx_avg),
+            (tx_avg / ceil_bps) * 100.0,
+            format_bps(tx_cur),
+            (tx_cur / ceil_bps) * 100.0,
+        );
+        self.draw_text(&tx_line, plot_left, leg_y2, 12.0, pal.tx_text);
+
+        if iface.duplex.is_shared_medium() && show_half_duplex_total {
+            let (hd_max, hd_avg, hd_cur) = iface.stats_total_half_duplex();
+            let leg_y3 = leg_y2 + 13.0;
+            let hd_line = format!(
+                "┈ Canal (RX+TX):  Máx: {:>10} ({:>5.1}%)   Prom: {:>10} ({:>5.1}%)   Actual: {:>10} ({:>5.1}%)  [Half-Duplex]",
+                format_bps(hd_max),
+                (hd_max / ceil_bps) * 100.0,
+                format_bps(hd_avg),
+                (hd_avg / ceil_bps) * 100.0,
+                format_bps(hd_cur),
+                (hd_cur / ceil_bps) * 100.0,
+            );
+            self.draw_text(&hd_line, plot_left, leg_y3, 12.0, pal.hd_text);
+        }
+    }
+
+    fn render_scale_popup(
+        &mut self,
+        popup: &ScalePopupState,
+        current_scale: ScaleMode,
+        pal: &Palette,
+        win_w: f32,
+        win_h: f32,
+    ) {
+        let item_h = 20.0_f32;
+        let presets = ScaleMode::PRESETS;
+        let pop_w = 320.0_f32.min(win_w - 20.0);
+        let pop_h = 30.0 + (presets.len() as f32) * item_h + 32.0;
+        let pop_x = 14.0_f32;
+        let pop_y = popup.anchor_y.clamp(2.0, (win_h - pop_h - 2.0).max(2.0));
+
+        self.fill_rect(pop_x, pop_y, pop_w, pop_h, pal.popup_bg);
+        self.stroke_rect(pop_x, pop_y, pop_w, pop_h, pal.popup_border, 1.8);
+        self.popup_box_hitbox = Some(HitRect {
+            x: pop_x,
+            y: pop_y,
+            w: pop_w,
+            h: pop_h,
+        });
+
+        self.draw_text(
+            "Seleccionar Escala 100% (Vínculo / ISP)",
+            pop_x + 10.0,
+            pop_y + 6.0,
+            12.0,
+            pal.text_accent,
+        );
+        self.stroke_line(
+            pop_x + 6.0,
+            pop_y + 23.0,
+            pop_x + pop_w - 6.0,
+            pop_y + 23.0,
+            pal.card_border,
+            1.0,
+            false,
+        );
+
+        let mut cy = pop_y + 26.0;
+        for &preset in presets {
+            let is_selected = preset.approx_eq(current_scale);
+            let item_rect = HitRect {
+                x: pop_x + 6.0,
+                y: cy,
+                w: pop_w - 12.0,
+                h: item_h - 1.0,
+            };
+            if is_selected {
+                self.fill_rect(
+                    item_rect.x,
+                    item_rect.y,
+                    item_rect.w,
+                    item_rect.h,
+                    pal.popup_active_bg,
+                );
+            }
+            let bullet = if is_selected { "●" } else { "○" };
+            let txt = format!("{} {}", bullet, preset.short_preset_label());
+            self.draw_text(&txt, item_rect.x + 8.0, item_rect.y + 2.0, 11.5, pal.text_primary);
+            self.popup_item_hitboxes.push((item_rect, preset));
+            cy += item_h;
+        }
+
+        self.stroke_line(
+            pop_x + 6.0,
+            cy + 2.0,
+            pop_x + pop_w - 6.0,
+            cy + 2.0,
+            pal.card_border,
+            1.0,
+            false,
+        );
+        let input_display = if popup.custom_input.is_empty() {
+            "Tipeá número + Enter (ej: 250)".to_string()
+        } else {
+            format!("Manual: {}_ Mbps  [Enter]", popup.custom_input)
+        };
+        let input_col = if popup.custom_input.is_empty() {
+            pal.text_muted
+        } else {
+            pal.hd_text
+        };
+        self.draw_text(&input_display, pop_x + 12.0, cy + 6.0, 11.5, input_col);
+    }
+
+    fn fill_rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: Color) {
+        if let Some(rect) = Rect::from_xywh(x, y, w.max(1.0), h.max(1.0)) {
+            let mut paint = Paint::default();
+            paint.set_color(color);
+            paint.anti_alias = false;
+            self.pixmap.fill_rect(rect, &paint, Transform::identity(), None);
+        }
+    }
+
+    fn stroke_rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: Color, width: f32) {
+        if let Some(rect) = Rect::from_xywh(x, y, w.max(1.0), h.max(1.0)) {
+            let path = PathBuilder::from_rect(rect);
+            let mut paint = Paint::default();
+            paint.set_color(color);
+            let stroke = Stroke {
+                width,
+                ..Stroke::default()
+            };
+            self.pixmap
+                .stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+        }
+    }
+
+    fn stroke_line(
+        &mut self,
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        color: Color,
+        width: f32,
+        dashed: bool,
+    ) {
+        let mut pb = PathBuilder::new();
+        pb.move_to(x1, y1);
+        pb.line_to(x2, y2);
+        if let Some(path) = pb.finish() {
+            let mut paint = Paint::default();
+            paint.set_color(color);
+            let mut stroke = Stroke {
+                width,
+                ..Stroke::default()
+            };
+            if dashed {
+                stroke.dash = StrokeDash::new(vec![3.0, 3.0], 0.0);
+            }
+            self.pixmap
+                .stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+        }
+    }
+
+    fn fill_area_under_curve(&mut self, pts: &[(f32, f32)], base_y: f32, color: Color) {
+        if pts.len() < 2 {
+            return;
+        }
+        let mut pb = PathBuilder::new();
+        pb.move_to(pts[0].0, base_y);
+        for &(px, py) in pts {
+            pb.line_to(px, py);
+        }
+        if let Some(&(last_x, _)) = pts.last() {
+            pb.line_to(last_x, base_y);
+        }
+        pb.close();
+
+        if let Some(path) = pb.finish() {
+            let mut paint = Paint::default();
+            paint.set_color(color);
+            paint.anti_alias = true;
+            self.pixmap.fill_path(
+                &path,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
+    }
+
+    fn stroke_polyline(&mut self, pts: &[(f32, f32)], color: Color, width: f32, dashed: bool) {
+        if pts.len() < 2 {
+            return;
+        }
+        let mut pb = PathBuilder::new();
+        pb.move_to(pts[0].0, pts[0].1);
+        for &(px, py) in &pts[1..] {
+            pb.line_to(px, py);
+        }
+        if let Some(path) = pb.finish() {
+            let mut paint = Paint::default();
+            paint.set_color(color);
+            paint.anti_alias = true;
+            let mut stroke = Stroke {
+                width,
+                line_cap: LineCap::Round,
+                line_join: LineJoin::Round,
+                ..Stroke::default()
+            };
+            if dashed {
+                stroke.dash = StrokeDash::new(vec![5.0, 4.0], 0.0);
+            }
+            self.pixmap
+                .stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+        }
+    }
+
+    fn measure_text(&self, text: &str, px_size: f32) -> f32 {
+        let Ok(font) = FontRef::try_from_slice(&self.font_bytes) else {
+            return (text.len() as f32) * (px_size * 0.55);
+        };
+        let scaled = font.as_scaled(PxScale::from(px_size));
+        let mut width = 0.0_f32;
+        for ch in text.chars() {
+            width += scaled.h_advance(scaled.glyph_id(ch));
+        }
+        width
+    }
+
+    fn draw_text(&mut self, text: &str, x: f32, y: f32, px_size: f32, rgb: (u8, u8, u8)) {
+        let Ok(font) = FontRef::try_from_slice(&self.font_bytes) else {
+            return;
+        };
+        let scale = PxScale::from(px_size);
+        let scaled = font.as_scaled(scale);
+
+        let mut cursor_x = x;
+        let baseline_y = y + scaled.ascent();
+        let pix_w = self.pixmap.width() as i32;
+        let pix_h = self.pixmap.height() as i32;
+        let data = self.pixmap.data_mut();
+
+        for ch in text.chars() {
+            let glyph_id = scaled.glyph_id(ch);
+            let glyph = glyph_id.with_scale_and_position(scale, ab_glyph::point(cursor_x, baseline_y));
+            cursor_x += scaled.h_advance(glyph_id);
+
+            if let Some(outlined) = font.outline_glyph(glyph) {
+                let bounds = outlined.px_bounds();
+                outlined.draw(|gx, gy, cov| {
+                    if cov <= 0.02 {
+                        return;
+                    }
+                    let px = bounds.min.x as i32 + gx as i32;
+                    let py = bounds.min.y as i32 + gy as i32;
+                    if px >= 0 && px < pix_w && py >= 0 && py < pix_h {
+                        let idx = ((py * pix_w + px) * 4) as usize;
+                        let alpha = cov.clamp(0.0, 1.0);
+                        let inv = 1.0 - alpha;
+                        data[idx] = ((rgb.0 as f32) * alpha + (data[idx] as f32) * inv) as u8;
+                        data[idx + 1] = ((rgb.1 as f32) * alpha + (data[idx + 1] as f32) * inv) as u8;
+                        data[idx + 2] = ((rgb.2 as f32) * alpha + (data[idx + 2] as f32) * inv) as u8;
+                        data[idx + 3] = 255;
+                    }
+                });
+            }
+        }
+    }
+
+    fn sync_bgra_buffer(&mut self) {
+        let src = self.pixmap.data();
+        for (dst_chunk, src_chunk) in self
+            .x11_bgra_buf
+            .chunks_exact_mut(4)
+            .zip(src.chunks_exact(4))
+        {
+            dst_chunk[0] = src_chunk[2]; // B
+            dst_chunk[1] = src_chunk[1]; // G
+            dst_chunk[2] = src_chunk[0]; // R
+            dst_chunk[3] = 255;          // A
+        }
+    }
+}
+
+fn short_bps(bps: f64) -> String {
+    if bps >= 1_000_000_000.0 {
+        format!("{:.1}G", bps / 1_000_000_000.0)
+    } else if bps >= 1_000_000.0 {
+        format!("{:.1}M", bps / 1_000_000.0)
+    } else if bps >= 1_000.0 {
+        format!("{:.0}K", bps / 1_000.0)
+    } else {
+        format!("{:.0}b", bps)
+    }
+}

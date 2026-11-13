@@ -1,0 +1,456 @@
+use std::collections::{BTreeMap, VecDeque};
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+use std::time::Instant;
+
+pub const HISTORY_LEN: usize = 300;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DuplexMode {
+    HalfDuplexWifi,
+    HalfDuplexWired,
+    FullDuplex,
+    Virtual,
+}
+
+impl DuplexMode {
+    pub fn is_shared_medium(self) -> bool {
+        matches!(self, DuplexMode::HalfDuplexWifi | DuplexMode::HalfDuplexWired)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DuplexMode::HalfDuplexWifi => "Half-Duplex (802.11 CSMA/CA)",
+            DuplexMode::HalfDuplexWired => "Half-Duplex",
+            DuplexMode::FullDuplex => "Full-Duplex",
+            DuplexMode::Virtual => "Túnel / Virtual",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ScaleMode {
+    /// Escala fija MRTG Unscaled: 100% = Capacidad PHY negociada en la interfaz
+    UnscaledPhy100,
+    /// Escala fija Goodput: 100% = 65% del PHY en Wi-Fi (techo real CSMA/CA), 100% en Ethernet
+    UnscaledGoodput65,
+    /// Escala fija al ancho de banda contratado al ISP (o valor fijo manual en Mbps)
+    FixedMbps(f64),
+    /// Auto-escala dinámica según el tráfico máximo reciente
+    AutoScale,
+}
+
+impl ScaleMode {
+    pub const PRESETS: &'static [ScaleMode] = &[
+        ScaleMode::UnscaledPhy100,
+        ScaleMode::UnscaledGoodput65,
+        ScaleMode::FixedMbps(50.0),
+        ScaleMode::FixedMbps(100.0),
+        ScaleMode::FixedMbps(200.0),
+        ScaleMode::FixedMbps(300.0),
+        ScaleMode::FixedMbps(500.0),
+        ScaleMode::FixedMbps(600.0),
+        ScaleMode::FixedMbps(1000.0),
+        ScaleMode::AutoScale,
+    ];
+
+    pub fn next(self) -> Self {
+        let idx = Self::PRESETS
+            .iter()
+            .position(|&m| m.approx_eq(self))
+            .unwrap_or(0);
+        Self::PRESETS[(idx + 1) % Self::PRESETS.len()]
+    }
+
+    pub fn prev(self) -> Self {
+        let idx = Self::PRESETS
+            .iter()
+            .position(|&m| m.approx_eq(self))
+            .unwrap_or(0);
+        if idx == 0 {
+            Self::PRESETS[Self::PRESETS.len() - 1]
+        } else {
+            Self::PRESETS[idx - 1]
+        }
+    }
+
+    pub fn approx_eq(self, other: Self) -> bool {
+        match (self, other) {
+            (ScaleMode::UnscaledPhy100, ScaleMode::UnscaledPhy100) => true,
+            (ScaleMode::UnscaledGoodput65, ScaleMode::UnscaledGoodput65) => true,
+            (ScaleMode::AutoScale, ScaleMode::AutoScale) => true,
+            (ScaleMode::FixedMbps(a), ScaleMode::FixedMbps(b)) => (a - b).abs() < 0.05,
+            _ => false,
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            ScaleMode::UnscaledPhy100 => "FIJA 100% PHY (Vínculo)".to_string(),
+            ScaleMode::UnscaledGoodput65 => "FIJA 100% Goodput (65% PHY)".to_string(),
+            ScaleMode::FixedMbps(mbps) => {
+                if (mbps - mbps.round()).abs() < 0.05 {
+                    format!("FIJA ISP / Manual ({:.0} Mbps)", mbps)
+                } else {
+                    format!("FIJA ISP / Manual ({:.1} Mbps)", mbps)
+                }
+            }
+            ScaleMode::AutoScale => "AUTO-ESCALA (Zoom)".to_string(),
+        }
+    }
+
+    pub fn short_preset_label(self) -> String {
+        match self {
+            ScaleMode::UnscaledPhy100 => "100% Vínculo PHY (Auto-negociado)".to_string(),
+            ScaleMode::UnscaledGoodput65 => "65% Goodput Wi-Fi CSMA/CA".to_string(),
+            ScaleMode::FixedMbps(mbps) => {
+                if (mbps - 1000.0).abs() < 0.1 {
+                    "ISP 1000 Mbps (1 Gbps)".to_string()
+                } else {
+                    format!("ISP {:.0} Mbps", mbps)
+                }
+            }
+            ScaleMode::AutoScale => "Auto-Escala (Zoom dinámico)".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TrafficSample {
+    pub rx_bps: f64,
+    pub tx_bps: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct InterfaceData {
+    pub name: String,
+    pub is_up: bool,
+    pub is_wifi: bool,
+    pub duplex: DuplexMode,
+    pub negotiated_bps: f64,
+    pub tx_phy_mbps: f64,
+    pub rx_phy_mbps: f64,
+    pub ssid: String,
+    pub signal_dbm: Option<i32>,
+    pub mcs_detail: String,
+    pub last_rx_bytes: u64,
+    pub last_tx_bytes: u64,
+    pub history: VecDeque<TrafficSample>,
+}
+
+impl InterfaceData {
+    pub fn new(name: String, rx_bytes: u64, tx_bytes: u64) -> Self {
+        let mut history = VecDeque::with_capacity(HISTORY_LEN);
+        for _ in 0..HISTORY_LEN {
+            history.push_back(TrafficSample {
+                rx_bps: 0.0,
+                tx_bps: 0.0,
+            });
+        }
+        let is_wifi = Path::new(&format!("/sys/class/net/{}/wireless", name)).exists()
+            || name.starts_with("wl");
+        let duplex = if is_wifi {
+            DuplexMode::HalfDuplexWifi
+        } else if name.starts_with("tailscale") || name.starts_with("tun") || name.starts_with("wg") {
+            DuplexMode::Virtual
+        } else {
+            DuplexMode::FullDuplex
+        };
+
+        Self {
+            name,
+            is_up: true,
+            is_wifi,
+            duplex,
+            negotiated_bps: 100_000_000.0,
+            tx_phy_mbps: 100.0,
+            rx_phy_mbps: 100.0,
+            ssid: String::new(),
+            signal_dbm: None,
+            mcs_detail: String::new(),
+            last_rx_bytes: rx_bytes,
+            last_tx_bytes: tx_bytes,
+            history,
+        }
+    }
+
+    /// Devuelve el techo del 100% del eje Y en bits/s según el modo de escala elegido
+    pub fn effective_ceiling_bps(&self, mode: ScaleMode) -> f64 {
+        match mode {
+            ScaleMode::UnscaledPhy100 => self.negotiated_bps.max(1_000_000.0),
+            ScaleMode::UnscaledGoodput65 => {
+                if self.is_wifi {
+                    (self.negotiated_bps * 0.65).max(1_000_000.0)
+                } else {
+                    self.negotiated_bps.max(1_000_000.0)
+                }
+            }
+            ScaleMode::FixedMbps(mbps) => (mbps.max(0.1)) * 1_000_000.0,
+            ScaleMode::AutoScale => {
+                let mut peak = 100_000.0_f64; // mínimo 100 Kbps en auto-escala
+                for s in &self.history {
+                    let v = if self.duplex.is_shared_medium() {
+                        s.rx_bps + s.tx_bps
+                    } else {
+                        s.rx_bps.max(s.tx_bps)
+                    };
+                    if v > peak {
+                        peak = v;
+                    }
+                }
+                peak * 1.15
+            }
+        }
+    }
+
+    pub fn stats_rx(&self) -> (f64, f64, f64) {
+        let mut max_v = 0.0_f64;
+        let mut sum_v = 0.0_f64;
+        for s in &self.history {
+            if s.rx_bps > max_v {
+                max_v = s.rx_bps;
+            }
+            sum_v += s.rx_bps;
+        }
+        let avg_v = if self.history.is_empty() {
+            0.0
+        } else {
+            sum_v / (self.history.len() as f64)
+        };
+        let cur_v = self.history.back().map(|s| s.rx_bps).unwrap_or(0.0);
+        (max_v, avg_v, cur_v)
+    }
+
+    pub fn stats_tx(&self) -> (f64, f64, f64) {
+        let mut max_v = 0.0_f64;
+        let mut sum_v = 0.0_f64;
+        for s in &self.history {
+            if s.tx_bps > max_v {
+                max_v = s.tx_bps;
+            }
+            sum_v += s.tx_bps;
+        }
+        let avg_v = if self.history.is_empty() {
+            0.0
+        } else {
+            sum_v / (self.history.len() as f64)
+        };
+        let cur_v = self.history.back().map(|s| s.tx_bps).unwrap_or(0.0);
+        (max_v, avg_v, cur_v)
+    }
+
+    pub fn stats_total_half_duplex(&self) -> (f64, f64, f64) {
+        let mut max_v = 0.0_f64;
+        let mut sum_v = 0.0_f64;
+        for s in &self.history {
+            let tot = s.rx_bps + s.tx_bps;
+            if tot > max_v {
+                max_v = tot;
+            }
+            sum_v += tot;
+        }
+        let avg_v = if self.history.is_empty() {
+            0.0
+        } else {
+            sum_v / (self.history.len() as f64)
+        };
+        let cur_v = self
+            .history
+            .back()
+            .map(|s| s.rx_bps + s.tx_bps)
+            .unwrap_or(0.0);
+        (max_v, avg_v, cur_v)
+    }
+}
+
+pub struct NetworkCollector {
+    pub interfaces: BTreeMap<String, InterfaceData>,
+    last_sample_time: Instant,
+    tick_counter: u64,
+}
+
+impl NetworkCollector {
+    pub fn new() -> Self {
+        let mut collector = Self {
+            interfaces: BTreeMap::new(),
+            last_sample_time: Instant::now(),
+            tick_counter: 0,
+        };
+        collector.sample();
+        collector.refresh_link_negotiation();
+        collector
+    }
+
+    pub fn sample(&mut self) {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_sample_time).as_secs_f64();
+        self.last_sample_time = now;
+
+        if let Ok(content) = fs::read_to_string("/proc/net/dev") {
+            for line in content.lines().skip(2) {
+                let Some((iface_raw, rest)) = line.split_once(':') else {
+                    continue;
+                };
+                let iface = iface_raw.trim();
+                if iface == "lo" || iface.starts_with("veth") || iface.starts_with("br-") || iface.starts_with("docker") {
+                    continue;
+                }
+
+                let cols: Vec<&str> = rest.split_whitespace().collect();
+                if cols.len() < 9 {
+                    continue;
+                }
+                let rx_bytes = cols[0].parse::<u64>().unwrap_or(0);
+                let tx_bytes = cols[8].parse::<u64>().unwrap_or(0);
+
+                if let Some(entry) = self.interfaces.get_mut(iface) {
+                    if dt >= 0.05 {
+                        let d_rx = rx_bytes.saturating_sub(entry.last_rx_bytes);
+                        let d_tx = tx_bytes.saturating_sub(entry.last_tx_bytes);
+                        let rx_bps = (d_rx as f64 * 8.0) / dt;
+                        let tx_bps = (d_tx as f64 * 8.0) / dt;
+
+                        if entry.history.len() >= HISTORY_LEN {
+                            entry.history.pop_front();
+                        }
+                        entry.history.push_back(TrafficSample { rx_bps, tx_bps });
+                    }
+                    entry.last_rx_bytes = rx_bytes;
+                    entry.last_tx_bytes = tx_bytes;
+                } else {
+                    self.interfaces.insert(
+                        iface.to_string(),
+                        InterfaceData::new(iface.to_string(), rx_bytes, tx_bytes),
+                    );
+                }
+            }
+        }
+
+        self.tick_counter += 1;
+        if self.tick_counter % 3 == 1 {
+            self.refresh_link_negotiation();
+        }
+    }
+
+    pub fn refresh_link_negotiation(&mut self) {
+        let mut primary_phy_bps = 100_000_000.0_f64;
+
+        for iface in self.interfaces.values_mut() {
+            let oper = fs::read_to_string(format!("/sys/class/net/{}/operstate", iface.name))
+                .unwrap_or_default();
+            let oper_trim = oper.trim();
+            iface.is_up = oper_trim == "up" || oper_trim == "unknown";
+
+            if iface.is_wifi {
+                iface.duplex = DuplexMode::HalfDuplexWifi;
+                if let Ok(output) = Command::new("/usr/sbin/iw")
+                    .args(["dev", &iface.name, "link"])
+                    .output()
+                {
+                    let text = String::from_utf8_lossy(&output.stdout);
+                    if text.contains("Not connected") {
+                        iface.is_up = false;
+                        iface.ssid = "Desconectado".to_string();
+                    } else {
+                        iface.is_up = true;
+                        let mut tx_mbps = 0.0_f64;
+                        let mut rx_mbps = 0.0_f64;
+                        for line in text.lines() {
+                            let l = line.trim();
+                            if let Some(rest) = l.strip_prefix("SSID:") {
+                                iface.ssid = rest.trim().to_string();
+                            } else if let Some(rest) = l.strip_prefix("signal:") {
+                                let num_str = rest.split_whitespace().next().unwrap_or("-50");
+                                iface.signal_dbm = num_str.parse::<i32>().ok();
+                            } else if let Some(rest) = l.strip_prefix("tx bitrate:") {
+                                let parts: Vec<&str> = rest.split_whitespace().collect();
+                                if let Some(first) = parts.first() {
+                                    tx_mbps = first.parse::<f64>().unwrap_or(0.0);
+                                }
+                                if parts.len() > 2 {
+                                    iface.mcs_detail = parts[2..].join(" ");
+                                }
+                            } else if let Some(rest) = l.strip_prefix("rx bitrate:") {
+                                let parts: Vec<&str> = rest.split_whitespace().collect();
+                                if let Some(first) = parts.first() {
+                                    rx_mbps = first.parse::<f64>().unwrap_or(0.0);
+                                }
+                            }
+                        }
+                        let negotiated_mbps = tx_mbps.max(rx_mbps).max(10.0);
+                        iface.tx_phy_mbps = if tx_mbps > 0.0 { tx_mbps } else { negotiated_mbps };
+                        iface.rx_phy_mbps = if rx_mbps > 0.0 { rx_mbps } else { negotiated_mbps };
+                        iface.negotiated_bps = negotiated_mbps * 1_000_000.0;
+                        primary_phy_bps = iface.negotiated_bps;
+                    }
+                }
+            } else {
+                let speed_str = fs::read_to_string(format!("/sys/class/net/{}/speed", iface.name))
+                    .unwrap_or_default();
+                if let Ok(spd_mbps) = speed_str.trim().parse::<f64>() {
+                    if spd_mbps > 0.0 && spd_mbps <= 100_000.0 {
+                        iface.negotiated_bps = spd_mbps * 1_000_000.0;
+                        iface.tx_phy_mbps = spd_mbps;
+                        iface.rx_phy_mbps = spd_mbps;
+                    }
+                }
+                let dup_str = fs::read_to_string(format!("/sys/class/net/{}/duplex", iface.name))
+                    .unwrap_or_default();
+                match dup_str.trim() {
+                    "half" => iface.duplex = DuplexMode::HalfDuplexWired,
+                    "full" => iface.duplex = DuplexMode::FullDuplex,
+                    _ => {}
+                }
+            }
+        }
+
+        // Para interfaces virtuales sin speed propio (ej. tailscale0), heredar capacidad del vínculo físico activo
+        for iface in self.interfaces.values_mut() {
+            if iface.duplex == DuplexMode::Virtual {
+                iface.negotiated_bps = primary_phy_bps;
+                iface.tx_phy_mbps = primary_phy_bps / 1_000_000.0;
+                iface.rx_phy_mbps = primary_phy_bps / 1_000_000.0;
+            }
+        }
+    }
+
+    pub fn ordered_interfaces(&self, show_inactive: bool) -> Vec<&InterfaceData> {
+        let mut list: Vec<&InterfaceData> = self
+            .interfaces
+            .values()
+            .filter(|i| show_inactive || i.is_up || i.last_rx_bytes > 0 || i.last_tx_bytes > 0)
+            .collect();
+
+        list.sort_by(|a, b| {
+            let a_prio = if a.name == "wlp3s0" {
+                0
+            } else if a.is_up {
+                1
+            } else {
+                2
+            };
+            let b_prio = if b.name == "wlp3s0" {
+                0
+            } else if b.is_up {
+                1
+            } else {
+                2
+            };
+            a_prio.cmp(&b_prio).then_with(|| a.name.cmp(&b.name))
+        });
+        list
+    }
+}
+
+pub fn format_bps(bps: f64) -> String {
+    if bps >= 1_000_000_000.0 {
+        format!("{:.2} Gbps", bps / 1_000_000_000.0)
+    } else if bps >= 1_000_000.0 {
+        format!("{:.2} Mbps", bps / 1_000_000.0)
+    } else if bps >= 1_000.0 {
+        format!("{:.1} Kbps", bps / 1_000.0)
+    } else {
+        format!("{:.0} bps", bps)
+    }
+}

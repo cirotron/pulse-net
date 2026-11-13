@@ -1,0 +1,55 @@
+# Modelo de Red: Escala Fija (`Unscaled`) y Half-Duplex vs. Full-Duplex
+
+Este documento detalla cómo `mrtg-rust` calcula el **100% de la escala fija** en función de la negociación física de cada interfaz y su modo de operación (**Half-Duplex** vs. **Full-Duplex**).
+
+---
+
+## 1. El Concepto de `MaxBytes` y `Unscaled` en MRTG
+
+En el MRTG clásico, cada interfaz define dos directivas clave:
+* `MaxBytes[iface]: N` — La capacidad máxima del vínculo expresada en Bytes por segundo ($\text{Bits/s} \div 8$).
+* `Unscaled[iface]: dwmy` — Desactiva el auto-escalado vertical para que el tope superior del gráfico (`100%`) represente siempre el `100%` de `MaxBytes`.
+
+### ¿Por qué es fundamental la escala fija?
+En un gráfico con auto-escala dinámica, una transferencia de apenas `2 Mbps` ocupa toda la altura vertical de la ventana, haciendo parecer que la red está saturada al 100% cuando en realidad un enlace Wi-Fi de `520 Mbps` está al **0.38%** de su capacidad. Con escala fija (`Unscaled`), la altura visual del área verde (`RX`) y la línea azul (`TX`) refleja de un vistazo la **proporción real de uso del vínculo**.
+
+---
+
+## 2. Full-Duplex (Ethernet) vs. Half-Duplex (Wi-Fi 802.11)
+
+### A. Enlaces Cableados Ethernet (`enp0s31f6`) — Full-Duplex
+En Ethernet conmutado (`Full-Duplex` según `/sys/class/net/<iface>/duplex`):
+* Existen pares/canales independientes para transmitir (`TX`) y recibir (`RX`) al mismo instante sin colisión.
+* Si el enlace negocia **`100 Mbps Full-Duplex`** (o `1000 Mbps Full-Duplex`):
+  * Capacidad máxima de **RX** $= 100\text{ Mbps}$ ($100\%$).
+  * Capacidad máxima de **TX** $= 100\text{ Mbps}$ ($100\%$).
+  * Ambas curvas pueden llegar simultáneamente al $100\%$ sin restarse tiempo de canal entre sí.
+
+### B. Enlaces Inalámbricos Wi-Fi (`wlp3s0`) — Half-Duplex (CSMA/CA)
+En Wi-Fi IEEE 802.11 (`802.11ac / Wi-Fi 5` o `802.11ax / Wi-Fi 6`), el medio físico es un único canal de radiofrecuencia compartido (por ejemplo, `5180 MHz`, ancho de `80 MHz`):
+* La radio opera en **Half-Duplex (TDD / CSMA/CA)**: cuando la placa transmite (`TX`), no puede recibir (`RX`) en el mismo canal, y viceversa.
+* Por lo tanto, el tiempo de aire (*airtime*) consumido es la **suma de ambas direcciones**:
+  $$\text{Ocupación Total del Canal (\%)} = \frac{\text{RX}_{\text{bps}} + \text{TX}_{\text{bps}}}{\text{Capacidad}_{\text{bps}}} \times 100\%$$
+* Por eso `mrtg-rust` incluye en las interfaces Half-Duplex una tercera métrica y curva punteada amarilla (`Canal RX+TX`) que grafica la suma real de subida más bajada contra el 100% del vínculo.
+
+---
+
+## 3. Lectura del Bitrate PHY Negociado en Wi-Fi (`nl80211`)
+
+En Linux, `/sys/class/net/wlp3s0/speed` no existe para interfaces inalámbricas porque el bitrate físico (`PHY rate`) varía dinámicamente según la modulación (`MCS`), el ancho de canal (`20/40/80/160 MHz`), el intervalo de guarda (`GI`) y la cantidad de flujos espaciales MIMO (`NSS`).
+
+`mrtg-rust` consulta `/usr/sbin/iw dev wlp3s0 link` y extrae:
+* `tx bitrate`: Refleja la negociación activa de tramas de datos (ej. `520.0 MBit/s VHT-MCS 6 80MHz VHT-NSS 2` o `390.0 MBit/s VHT-MCS 4 80MHz short GI VHT-NSS 2`).
+* `rx bitrate`: Cuando la interfaz no está recibiendo ráfagas A-MPDU de alta velocidad en ese instante, `nl80211` suele reportar el bitrate de la última trama de control/beacon recibida (que se transmite en `VHT-NSS 1` a menor velocidad). Por ello, la capacidad nominal del canal compartido se toma como $\max(\text{TX}_{\text{PHY}}, \text{RX}_{\text{PHY}})$.
+
+---
+
+## 4. Los 3 Modos de Escala en `mrtg-rust` (Tecla `U`)
+
+1. **`FIJA 100% PHY (MRTG Unscaled)` *(Por defecto)*:**
+   * $\text{Techo } 100\% = \text{Bitrate PHY negociado}$ (ej. `520 Mbps` o `390 Mbps` en `wlp3s0`).
+2. **`FIJA 100% Goodput CSMA/CA (65% PHY)`:**
+   * En 802.11, debido a los espacios inter-trama (`SIFS`/`DIFS`), preámbulos físicos, contención de canal y tramas `ACK` de capa MAC, el rendimiento útil máximo (*goodput* TCP/IP) ronda el **$65\%$ del bitrate PHY bruto** (por ejemplo, $\approx 338\text{ Mbps}$ sobre un PHY de $520\text{ Mbps}$).
+   * Este modo fija el $100\%$ del gráfico a ese techo real alcanzable por las aplicaciones.
+3. **`AUTO-ESCALA (Zoom Dinámico)`:**
+   * Ajusta el tope del eje Y al pico máximo de los últimos 5 minutos ($+15\%$ de margen) para inspeccionar tráfico pequeño con lupa.
