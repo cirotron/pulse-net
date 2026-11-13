@@ -2,68 +2,78 @@
 
 Monitor gráfico nativo ultraliviano para Linux escrito en **Rust**, inspirado en el clásico **MRTG (Multi Router Traffic Grapher)** de Tobi Oetiker, diseñado para mostrar el tráfico **RX / TX** de cada interfaz de red con **escala fija (`Unscaled`) donde el 100% equivale a la capacidad negociada del vínculo o al ancho de banda contratado al ISP**, contemplando enlaces **Half-Duplex (Wi-Fi 802.11 CSMA/CA)** y **Full-Duplex (Ethernet)**.
 
----
-
-## Características Principales
-
-* **Selector de Escala Interactivo en el Eje Y (Clic / Rueda del Mouse):**
-  * Haciendo **clic izquierdo sobre la zona de escala del eje Y** (a la izquierda del gráfico) o sobre la etiqueta superior `[▾ 100% Escala = ...]` se abre un menú interactivo para fijar el 100% del gráfico en:
-    * **100% Vínculo PHY (Auto-negociado)**
-    * **65% Goodput Wi-Fi CSMA/CA**
-    * **Ancho de banda ISP predefinido:** `50 Mbps`, `100 Mbps`, `200 Mbps`, `300 Mbps`, `500 Mbps`, `600 Mbps`, `1000 Mbps (1 Gbps)`
-    * **Valor Manual en Mbps:** Mientras el menú está abierto, podés tipear cualquier número (por ejemplo `150` o `750`) y presionar `Enter`.
-    * **Auto-Escala (Zoom dinámico)**
-  * También podés girar la **rueda del mouse** o hacer **clic derecho** directamente sobre la zona del eje Y para subir/bajar de escala al instante sin abrir el menú.
-* **Modelo Real de Half-Duplex vs. Full-Duplex:**
-  * **Wi-Fi (`Half-Duplex 802.11 CSMA/CA`):** Como RX y TX comparten el mismo canal de radiofrecuencia, el gráfico dibuja tanto **RX (Área Verde)** y **TX (Línea Azul)** como la curva apilada de **Ocupación Total del Canal ($\text{RX} + \text{TX}$)**.
-  * **Ethernet (`Full-Duplex`):** Evalúa el 100% de RX y el 100% de TX como canales independientes simultáneos.
-* **Consumo Mínimo de Recursos (Zero-GPU 2D):**
-  * Renderizado vectorial 2D en CPU (`tiny-skia` + `ab_glyph`) enviado directamente al servidor gráfico vía X11 `ZPixmap` (`x11rb`) sin inicializar pipelines 3D (OpenGL/Vulkan).
-  * **~8–12 MB de RAM RSS** y **< 0.05% de CPU** (actualiza únicamente 1 vez por segundo).
+El proyecto está organizado en dos ramas y binarios:
+* **Rama `minimal` (`mrtg-minimal`):** Edición purista, hiper-reducida, centrada exclusivamente en la escala fija al 100% y el aislamiento con doble clic sin distracciones.
+* **Rama `candy` (`mrtg-rust`):** Edición con "todos los chiches", que incorpora las técnicas visuales e interactivas más destacadas de **Solaris, NeXTSTEP/macOS, OS/2 Warp, BeOS, IRIX, BSD/X11 y Windows NT-11**.
 
 ---
 
-## Uso y Opciones de Línea de Comandos
+## Características de la Edición Candy
 
-```bash
-# Abrir mostrando todas las interfaces activas (wlp3s0, tailscale0, etc.)
-mrtg-rust
+1. **Gráfico Simétrico Opuesto (`wmnet` X11 style — Tecla `O`):**
+   - En lugar de superponer RX y TX sobre el mismo suelo, RX (bajada) crece desde el techo de la ventana hacia abajo, y TX (subida) crece desde el suelo hacia arriba. Ambos se encuentran en el centro sin solaparse, permitiendo una lectura instantánea de asimetría o saturación.
 
-# Abrir mostrando solo wlp3s0 con escala fija al plan del ISP (ej. 300 Mbps)
-mrtg-rust --isp 300 wlp3s0
+2. **LEDs de Tráfico Parpadeantes (Windows 95/98 / OS/2 `Pulse`):**
+   - Indicadores luminosos en la cabecera de cada tarjeta (`● RX` verde y `● TX` azul) con halo de brillo dinámico que titilan y cambian de intensidad según la tasa de paquetes y bytes del último segundo.
 
-# Mostrar todas las interfaces (incluyendo desconectadas como enp0s31f6)
-mrtg-rust --all
+3. **Línea de Retención de Pico (*Peak Hold Line* de IRIX `pmchart`):**
+   - Marcadores de retención que memorizan el nivel máximo alcanzado durante 3 segundos antes de descender suavemente, haciendo visibles ráfagas rápidas de tráfico.
 
-# Iniciar con el tema claro clásico de MRTG (fondo blanco/gris, verde #00cc00, azul #0000ff)
-mrtg-rust --classic wlp3s0
+4. **Alerta Visual de Saturación / Contención Wi-Fi (Solaris `nicstat` / IRIX):**
+   - Detección automática cuando el tráfico supera el umbral crítico (>65% en Wi-Fi CSMA/CA o >90% en Ethernet). La tarjeta resalta con borde y badge ámbar/rojo de advertencia de contención en el medio físico.
 
-# Iniciar fijando el 100% de la escala al Goodput efectivo Wi-Fi (65% del bitrate PHY)
-mrtg-rust --goodput wlp3s0
-```
+5. **Modo "Mini-Desklet" Flotante (NeXTSTEP AppIcon / BeOS Replicant — Tecla `M` o `D`):**
+   - La ventana se colapsa a una pequeña baldosa de 270x125 px, fija el estado *Always-on-Top* (`_NET_WM_STATE_ABOVE`) y presenta un sparkline de alta densidad con métricas instantáneas y LEDs, ideal para anclar en una esquina del monitor.
+
+6. **Pausa y Exploración de Historial (*Time-Freeze & Crosshair* de IRIX PCP — Tecla `Espacio`):**
+   - Pausa la animación gráfica. Al mover el mouse sobre el área de trazado, se despliega una línea vertical de mira (*crosshair*) con un tooltip que muestra la hora relativa (`-1m 24s`), la velocidad exacta en bits/s y el porcentaje de ocupación en ese segundo.
+
+7. **Escala Logarítmica Opcional (BSD `bmon` / `systat` — Tecla `L`):**
+   - Mapeo matemático $\log_{10}$ con marcas de red en 1 Kbps, 10 Kbps, 100 Kbps, 1 Mbps, 10 Mbps, 100 Mbps y 1 Gbps, permitiendo visualizar simultáneamente micro-tráfico (SSH, DNS, pings) junto a descargas masivas de 500 Mbps.
+
+8. **Cajón de Procesos y Conexiones Top (Windows Resource Monitor `resmon` — Tecla `P`):**
+   - Panel inferior desplegable que consulta las conexiones activas (`ss -tupn`) y lista los ejecutables, PIDs, puertos locales y destinos remotos que están transfiriendo datos en esa interfaz.
 
 ---
 
-## Controles de Mouse y Teclado en la Ventana
+## Atajos de Teclado y Controles de Mouse
 
 | Acción / Tecla | Función |
 | :---: | :--- |
-| **Doble Clic en un Gráfico** | Muestra **únicamente ese gráfico** y **achica la ventana** manteniendo el alto fijo del gráfico sin estirarlo. Otro doble clic vuelve a mostrar todas las interfaces. |
-| **Clic Izquierdo en Eje Y** | Abre el selector de escala (`100% PHY`, `65% Goodput`, `ISP 50/100/200/300/500/600/1000 Mbps`, `Auto-Escala` o escribir número + `Enter`) |
-| **Rueda del Mouse en Eje Y** | Sube / baja instantáneamente entre las escalas disponibles |
-| **Clic Derecho en Eje Y** | Avanza al siguiente preset de escala |
-| **`U`** | Ciclar entre los modos de escala del eje Y |
-| **`H`** | Mostrar u ocultar el área/curva amarilla de **Ocupación Total Half-Duplex ($\text{RX} + \text{TX}$)** |
-| **`T`** | Alternar entre **Tema Oscuro Moderno** y **Tema Claro Clásico MRTG** |
-| **`A`** | Ver todas las interfaces activas apiladas en la misma ventana (ajustando el alto de la ventana) |
-| **`I`** | Mostrar u ocultar interfaces en estado `DOWN` (desconectadas) |
-| **`1` / `2` / `3`** | Enfocar únicamente la interfaz `#1` (`wlp3s0`), `#2` o `#3` (achicando la ventana) |
-| **`Q` / `Esc`** | Cerrar el menú de escala (si está abierto) o salir de la aplicación |
+| **`Espacio`** | **Pausar / Descongelar el gráfico (*Time-Freeze*)** para explorar con el cursor de mira y tooltip |
+| **`O`** | Alternar estilo de gráfico: **Clásico MRTG** $\leftrightarrow$ **Simétrico Opuesto (`wmnet`)** |
+| **`L`** | Alternar tipo de escala del eje Y: **Lineal** $\leftrightarrow$ **Logarítmica ($\log_{10}$)** |
+| **`M` / `D`** | Alternar modo **Mini-Desklet compacto** flotante (*Always-on-Top*) |
+| **`P`** | Mostrar u ocultar el **cajón de procesos y sockets top** (`ss -tupn`) |
+| **Doble Clic en un Gráfico** | Aislar **únicamente ese gráfico** achicando la ventana (o restaurar todas las interfaces) |
+| **Clic Izquierdo en Eje Y** | Abrir el selector interactivo de escala del 100% |
+| **Rueda del Mouse en Eje Y** | Subir / bajar instantáneamente entre escalas predefinidas |
+| **Clic Derecho en Eje Y** | Ciclar rápidamente al siguiente preset de escala |
+| **`U`** | Ciclar modos de escala del eje Y |
+| **`H`** | Mostrar u ocultar la curva de ocupación total Half-Duplex ($\text{RX} + \text{TX}$) |
+| **`T`** | Alternar tema: **Oscuro Moderno** $\leftrightarrow$ **Clásico MRTG Claro** |
+| **`A`** | Mostrar todas las interfaces activas apiladas |
+| **`I`** | Incluir u ocultar interfaces desconectadas (`DOWN`) |
+| **`1` / `2` / `3` / `4`** | Ver únicamente la interfaz `#1` (`wlp3s0`), `#2`, `#3` o `#4` |
+| **`Q` / `Esc`** | Cerrar el menú de escala si está abierto, o salir de la aplicación |
 
 ---
 
-## Documentación Auxiliar
+## Uso desde la Terminal
 
-* [Arquitectura Interna y Optimización de Recursos (`docs/ARCHITECTURE.md`)](file:///home/ciro/mrtg-rust/docs/ARCHITECTURE.md)
-* [Modelo de Red: Escala Fija, Half-Duplex Wi-Fi vs. Full-Duplex (`docs/NETWORK_MODEL.md`)](file:///home/ciro/mrtg-rust/docs/NETWORK_MODEL.md)
-* [Comparativa de Rendimiento y Consumo (`docs/BENCHMARKS_AND_COMPARISON.md`)](file:///home/ciro/mrtg-rust/docs/BENCHMARKS_AND_COMPARISON.md)
+```bash
+# Ejecutar la edición Candy (con todos los chiches)
+mrtg-rust
+
+# Iniciar en modo Mini-Desklet flotante
+mrtg-rust --mini wlp3s0
+
+# Iniciar con gráfico simétrico opuesto y escala logarítmica
+mrtg-rust --opuesto --log wlp3s0
+
+# Iniciar con el cajón de procesos abierto y escala fija ISP a 300 Mbps
+mrtg-rust --isp 300 --proc wlp3s0
+
+# Ejecutar la edición purista mínima original
+mrtg-minimal
+```

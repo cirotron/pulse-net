@@ -5,15 +5,21 @@ use tiny_skia::{
     Transform,
 };
 
-use crate::collector::{format_bps, InterfaceData, ScaleMode, HISTORY_LEN};
+use crate::collector::{format_bps, InterfaceData, ProcessNetInfo, ScaleMode, ScaleType, HISTORY_LEN};
 
 pub const TOP_BAR_HEIGHT: f32 = 30.0;
 pub const CARD_PAD: f32 = 8.0;
 pub const CARD_HEIGHT: f32 = 205.0;
+pub const PROCESS_DRAWER_HEIGHT: f32 = 98.0;
 
-pub fn ideal_window_height(num_graphs: usize) -> u32 {
+pub const MINI_DESKLET_WIDTH: u32 = 270;
+pub const MINI_DESKLET_HEIGHT: u32 = 125;
+
+pub fn ideal_window_height(num_graphs: usize, show_processes: bool) -> u32 {
     let n = num_graphs.max(1) as f32;
-    (TOP_BAR_HEIGHT + CARD_PAD + n * (CARD_HEIGHT + CARD_PAD)).round() as u32
+    let base = TOP_BAR_HEIGHT + CARD_PAD + n * (CARD_HEIGHT + CARD_PAD);
+    let extra = if show_processes { PROCESS_DRAWER_HEIGHT } else { 0.0 };
+    (base + extra).round() as u32
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,12 +36,41 @@ impl ThemeMode {
         }
     }
 
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             ThemeMode::DarkMrtg => "Oscuro",
             ThemeMode::ClassicLightMrtg => "Clásico MRTG Claro",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphStyle {
+    ClassicMrtg,
+    OpposingWmnet,
+}
+
+impl GraphStyle {
+    pub fn toggle(self) -> Self {
+        match self {
+            GraphStyle::ClassicMrtg => GraphStyle::OpposingWmnet,
+            GraphStyle::OpposingWmnet => GraphStyle::ClassicMrtg,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            GraphStyle::ClassicMrtg => "Clásico MRTG",
+            GraphStyle::OpposingWmnet => "Opuesto (wmnet)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FreezeState {
+    pub is_frozen: bool,
+    pub hover_pos: Option<(f32, f32)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -72,6 +107,8 @@ struct Palette {
     window_bg: Color,
     card_bg: Color,
     card_border: Color,
+    card_alert_border: Color,
+    card_alert_bg: Color,
     plot_bg: Color,
     yaxis_zone_bg: Color,
     yaxis_zone_border: Color,
@@ -80,14 +117,20 @@ struct Palette {
     text_primary: (u8, u8, u8),
     text_muted: (u8, u8, u8),
     text_accent: (u8, u8, u8),
+    text_alert: (u8, u8, u8),
     rx_fill: Color,
     rx_stroke: Color,
     rx_text: (u8, u8, u8),
+    tx_fill: Color,
     tx_stroke: Color,
     tx_text: (u8, u8, u8),
     hd_fill: Color,
     hd_stroke: Color,
     hd_text: (u8, u8, u8),
+    led_rx_on: Color,
+    led_rx_off: Color,
+    led_tx_on: Color,
+    led_tx_off: Color,
     popup_bg: Color,
     popup_border: Color,
     popup_active_bg: Color,
@@ -100,6 +143,8 @@ impl Palette {
                 window_bg: Color::from_rgba8(11, 17, 32, 255),
                 card_bg: Color::from_rgba8(20, 29, 49, 255),
                 card_border: Color::from_rgba8(51, 65, 85, 255),
+                card_alert_border: Color::from_rgba8(245, 158, 11, 255),
+                card_alert_bg: Color::from_rgba8(38, 26, 24, 255),
                 plot_bg: Color::from_rgba8(13, 20, 36, 255),
                 yaxis_zone_bg: Color::from_rgba8(30, 41, 59, 190),
                 yaxis_zone_border: Color::from_rgba8(56, 189, 248, 120),
@@ -108,14 +153,20 @@ impl Palette {
                 text_primary: (241, 245, 249),
                 text_muted: (148, 163, 184),
                 text_accent: (56, 189, 248),
+                text_alert: (251, 191, 36),
                 rx_fill: Color::from_rgba8(0, 204, 0, 125),
                 rx_stroke: Color::from_rgba8(34, 235, 94, 255),
                 rx_text: (52, 211, 153),
+                tx_fill: Color::from_rgba8(59, 130, 246, 110),
                 tx_stroke: Color::from_rgba8(59, 130, 246, 255),
                 tx_text: (96, 165, 250),
                 hd_fill: Color::from_rgba8(245, 158, 11, 55),
                 hd_stroke: Color::from_rgba8(250, 204, 21, 230),
                 hd_text: (250, 204, 21),
+                led_rx_on: Color::from_rgba8(34, 197, 94, 255),
+                led_rx_off: Color::from_rgba8(20, 60, 35, 190),
+                led_tx_on: Color::from_rgba8(56, 189, 248, 255),
+                led_tx_off: Color::from_rgba8(20, 45, 85, 190),
                 popup_bg: Color::from_rgba8(15, 23, 42, 250),
                 popup_border: Color::from_rgba8(56, 189, 248, 255),
                 popup_active_bg: Color::from_rgba8(3, 105, 161, 220),
@@ -124,6 +175,8 @@ impl Palette {
                 window_bg: Color::from_rgba8(235, 235, 235, 255),
                 card_bg: Color::from_rgba8(248, 248, 248, 255),
                 card_border: Color::from_rgba8(180, 180, 180, 255),
+                card_alert_border: Color::from_rgba8(220, 38, 38, 255),
+                card_alert_bg: Color::from_rgba8(255, 241, 242, 255),
                 plot_bg: Color::from_rgba8(255, 255, 255, 255),
                 yaxis_zone_bg: Color::from_rgba8(232, 240, 250, 255),
                 yaxis_zone_border: Color::from_rgba8(100, 150, 210, 200),
@@ -132,14 +185,20 @@ impl Palette {
                 text_primary: (20, 20, 20),
                 text_muted: (85, 85, 85),
                 text_accent: (0, 80, 160),
+                text_alert: (185, 28, 28),
                 rx_fill: Color::from_rgba8(0, 204, 0, 185),
                 rx_stroke: Color::from_rgba8(0, 145, 0, 255),
                 rx_text: (0, 135, 0),
+                tx_fill: Color::from_rgba8(0, 100, 240, 130),
                 tx_stroke: Color::from_rgba8(0, 0, 255, 255),
                 tx_text: (0, 0, 215),
                 hd_fill: Color::from_rgba8(234, 138, 0, 65),
                 hd_stroke: Color::from_rgba8(210, 110, 0, 235),
                 hd_text: (180, 83, 9),
+                led_rx_on: Color::from_rgba8(0, 190, 0, 255),
+                led_rx_off: Color::from_rgba8(160, 200, 160, 220),
+                led_tx_on: Color::from_rgba8(0, 100, 230, 255),
+                led_tx_off: Color::from_rgba8(160, 180, 220, 220),
                 popup_bg: Color::from_rgba8(252, 252, 252, 255),
                 popup_border: Color::from_rgba8(0, 90, 180, 255),
                 popup_active_bg: Color::from_rgba8(205, 228, 255, 255),
@@ -160,24 +219,9 @@ pub struct MrtgRenderer {
 
 impl MrtgRenderer {
     pub fn new(width: u32, height: u32) -> Self {
-        let font_candidates = [
-            "/usr/share/fonts/truetype/ubuntu/UbuntuMono-R.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
-            "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
-        ];
-        let mut font_bytes = Vec::new();
-        for path in font_candidates {
-            if let Ok(bytes) = fs::read(path) {
-                font_bytes = bytes;
-                break;
-            }
-        }
-
-        let w = width.max(320);
-        let h = height.max(180);
-        let pixmap = Pixmap::new(w, h).expect("No se pudo crear Pixmap 2D");
-        let x11_bgra_buf = vec![0u8; (w * h * 4) as usize];
+        let font_bytes = Self::load_embedded_or_system_font();
+        let pixmap = Pixmap::new(width.max(1), height.max(1)).expect("Error al crear pixmap");
+        let x11_bgra_buf = vec![0u8; (width as usize) * (height as usize) * 4];
 
         Self {
             font_bytes,
@@ -191,24 +235,46 @@ impl MrtgRenderer {
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
-        let w = width.max(320);
-        let h = height.max(180);
+        let w = width.max(1);
+        let h = height.max(1);
         if self.pixmap.width() != w || self.pixmap.height() != h {
-            if let Some(p) = Pixmap::new(w, h) {
-                self.pixmap = p;
-                self.x11_bgra_buf.resize((w * h * 4) as usize, 0);
-            }
+            self.pixmap = Pixmap::new(w, h).expect("Error al redimensionar pixmap");
+            self.x11_bgra_buf = vec![0u8; (w as usize) * (h as usize) * 4];
         }
     }
 
+    fn load_embedded_or_system_font() -> Vec<u8> {
+        let candidate_paths = [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+        ];
+
+        for path in candidate_paths {
+            if let Ok(bytes) = fs::read(path) {
+                return bytes;
+            }
+        }
+        panic!("No se encontró ninguna fuente TrueType monoespaciada en el sistema.");
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
         interfaces: &[&InterfaceData],
         scale_mode: ScaleMode,
+        scale_type: ScaleType,
         theme: ThemeMode,
+        style: GraphStyle,
         show_half_duplex_total: bool,
         filter_label: &str,
         popup: &ScalePopupState,
+        freeze_state: FreezeState,
+        top_processes: &[ProcessNetInfo],
+        show_top_processes: bool,
+        is_mini_desklet: bool,
     ) {
         self.yaxis_hitboxes.clear();
         self.card_hitboxes.clear();
@@ -221,25 +287,45 @@ impl MrtgRenderer {
         let w = self.pixmap.width() as f32;
         let h = self.pixmap.height() as f32;
 
-        // Barra superior de estado y atajos
+        if is_mini_desklet {
+            if let Some(&first) = interfaces.first() {
+                self.render_mini_desklet(first, scale_mode, scale_type, &pal, style);
+            }
+            self.sync_bgra_buffer();
+            return;
+        }
+
+        // Barra superior de estado
         self.fill_rect(0.0, 0.0, w, TOP_BAR_HEIGHT, pal.card_bg);
         self.stroke_line(0.0, TOP_BAR_HEIGHT, w, TOP_BAR_HEIGHT, pal.card_border, 1.0, false);
 
+        let freeze_tag = if freeze_state.is_frozen {
+            " [⏸ CONGELADO / TIME-FREEZE]"
+        } else {
+            ""
+        };
         let header_left = format!(
-            "MRTG-Rust  |  {}  |  Escala: {}",
+            "MRTG-Rust  |  {}  |  Escala: {} ({})  |  Estilo: {}{}",
             filter_label,
-            scale_mode.label()
+            scale_mode.label(),
+            scale_type.label(),
+            style.label(),
+            freeze_tag
         );
-        self.draw_text(&header_left, 10.0, 8.0, 13.0, pal.text_primary);
+        let left_col = if freeze_state.is_frozen {
+            pal.text_alert
+        } else {
+            pal.text_primary
+        };
+        self.draw_text(&header_left, 10.0, 8.0, 12.5, left_col);
 
         let header_right = format!(
-            "[Doble Clic] Solo 1/Todas  [Clic Eje Y] Escala  [H] Half-Duplex: {}  [T] Tema: {}",
-            if show_half_duplex_total { "ON" } else { "OFF" },
-            theme.label()
+            "[Espacio] Pausa  [O] Opuesto  [L] Log  [M] Mini  [P] Procesos ({})  [T] Tema",
+            if show_top_processes { "ON" } else { "OFF" }
         );
-        let right_w = self.measure_text(&header_right, 11.5);
-        if w - right_w - 10.0 > 360.0 {
-            self.draw_text(&header_right, w - right_w - 10.0, 9.0, 11.5, pal.text_muted);
+        let right_w = self.measure_text(&header_right, 11.0);
+        if w - right_w - 10.0 > 440.0 {
+            self.draw_text(&header_right, w - right_w - 10.0, 9.0, 11.0, pal.text_muted);
         }
 
         if interfaces.is_empty() {
@@ -254,7 +340,6 @@ impl MrtgRenderer {
             return;
         }
 
-        // Alto fijo constante por tarjeta: el gráfico NUNCA se estira al ocultar el resto
         for (idx, iface) in interfaces.iter().enumerate() {
             let y0 = TOP_BAR_HEIGHT + CARD_PAD + (idx as f32) * (CARD_HEIGHT + CARD_PAD);
             if y0 + 50.0 > h {
@@ -277,13 +362,21 @@ impl MrtgRenderer {
                 card_w,
                 CARD_HEIGHT,
                 scale_mode,
+                scale_type,
+                style,
                 show_half_duplex_total,
+                freeze_state,
                 &pal,
             );
         }
 
+        if show_top_processes {
+            let drawer_y = h - PROCESS_DRAWER_HEIGHT - 2.0;
+            self.render_processes_drawer(top_processes, CARD_PAD, drawer_y, w - CARD_PAD * 2.0, PROCESS_DRAWER_HEIGHT, &pal);
+        }
+
         if popup.is_open {
-            self.render_scale_popup(popup, scale_mode, &pal, w, h);
+            self.render_scale_popup(popup, scale_mode, scale_type, &pal, w, h);
         }
 
         self.sync_bgra_buffer();
@@ -298,14 +391,38 @@ impl MrtgRenderer {
         w: f32,
         h: f32,
         scale_mode: ScaleMode,
+        scale_type: ScaleType,
+        style: GraphStyle,
         show_half_duplex_total: bool,
+        freeze_state: FreezeState,
         pal: &Palette,
     ) {
-        self.fill_rect(x, y, w, h, pal.card_bg);
-        self.stroke_rect(x, y, w, h, pal.card_border, 1.0);
+        let card_bg = if iface.is_saturated {
+            pal.card_alert_bg
+        } else {
+            pal.card_bg
+        };
+        let card_border = if iface.is_saturated {
+            pal.card_alert_border
+        } else {
+            pal.card_border
+        };
+        let border_w = if iface.is_saturated { 1.8 } else { 1.0 };
+
+        self.fill_rect(x, y, w, h, card_bg);
+        self.stroke_rect(x, y, w, h, card_border, border_w);
 
         let ceil_bps = iface.effective_ceiling_bps(scale_mode);
         let max_bytes_per_sec = ceil_bps / 8.0;
+
+        // LEDs de tráfico en tiempo real (Win95/OS2 Pulse style)
+        let rx_active = iface.rx_packets_delta > 0 || iface.history.back().map(|s| s.rx_bps).unwrap_or(0.0) > 1000.0;
+        let tx_active = iface.tx_packets_delta > 0 || iface.history.back().map(|s| s.tx_bps).unwrap_or(0.0) > 1000.0;
+        self.fill_led(x + 16.0, y + 13.0, 4.0, if rx_active { pal.led_rx_on } else { pal.led_rx_off }, rx_active);
+        self.draw_text("RX", x + 24.0, y + 7.0, 10.0, if rx_active { pal.rx_text } else { pal.text_muted });
+
+        self.fill_led(x + 46.0, y + 13.0, 4.0, if tx_active { pal.led_tx_on } else { pal.led_tx_off }, tx_active);
+        self.draw_text("TX", x + 54.0, y + 7.0, 10.0, if tx_active { pal.tx_text } else { pal.text_muted });
 
         let wifi_extra = if iface.is_wifi {
             let sig = iface
@@ -320,24 +437,40 @@ impl MrtgRenderer {
             String::new()
         };
 
+        let sat_badge = if iface.is_saturated {
+            if iface.is_wifi {
+                " [⚠️ SATURACIÓN CSMA/CA >65%]"
+            } else {
+                " [⚠️ SATURACIÓN ENLACE >90%]"
+            }
+        } else {
+            ""
+        };
+
         let title_left = format!(
-            "[{}] {} — {}{}",
+            "[{}] {} — {}{}{}",
             if iface.is_up { "UP" } else { "DOWN" },
             iface.name,
             iface.duplex.label(),
-            wifi_extra
+            wifi_extra,
+            sat_badge
         );
-        self.draw_text(&title_left, x + 10.0, y + 6.0, 13.0, pal.text_primary);
+        let title_col = if iface.is_saturated {
+            pal.text_alert
+        } else {
+            pal.text_primary
+        };
+        self.draw_text(&title_left, x + 76.0, y + 6.0, 12.5, title_col);
 
         let title_right = format!(
             "[▾ 100% Escala = {} (MaxBytes: {:.1} MB/s)]",
             format_bps(ceil_bps),
             max_bytes_per_sec / 1_000_000.0
         );
-        let tr_w = self.measure_text(&title_right, 12.5);
-        if w - tr_w - 12.0 > 260.0 {
+        let tr_w = self.measure_text(&title_right, 12.0);
+        if w - tr_w - 12.0 > 290.0 {
             let badge_x = x + w - tr_w - 14.0;
-            self.draw_text(&title_right, badge_x + 4.0, y + 6.0, 12.5, pal.text_accent);
+            self.draw_text(&title_right, badge_x + 4.0, y + 6.0, 12.0, pal.text_accent);
             self.yaxis_hitboxes.push(HitRect {
                 x: badge_x,
                 y: y + 2.0,
@@ -358,7 +491,6 @@ impl MrtgRenderer {
         let plot_w = (plot_right - plot_left).max(40.0);
         let plot_h = (plot_bottom - plot_top).max(30.0);
 
-        // Zona izquierda del eje Y (clickeable para cambiar la escala)
         let yaxis_rect = HitRect {
             x: x + 4.0,
             y: plot_top - 4.0,
@@ -390,29 +522,45 @@ impl MrtgRenderer {
             pal.text_accent,
         );
 
-        // Fondo del área de trazado
         self.fill_rect(plot_left, plot_top, plot_w, plot_h, pal.plot_bg);
 
-        // Líneas horizontales de escala (0%, 25%, 50%, 75%, 100%)
-        for pct in [0u32, 25, 50, 75, 100] {
-            let py = plot_top + plot_h * (1.0 - (pct as f32) / 100.0);
-            let is_ceil = pct == 100;
-            let color = if is_ceil { pal.ceil_line } else { pal.grid_line };
-            let width = if is_ceil { 1.5 } else { 1.0 };
-            let dashed = pct != 0;
-            self.stroke_line(plot_left, py, plot_right, py, color, width, dashed);
+        // Líneas de escala horizontales (Lineal vs Logarítmica)
+        match scale_type {
+            ScaleType::Linear => {
+                for pct in [0u32, 25, 50, 75, 100] {
+                    let py = plot_top + plot_h * (1.0 - (pct as f32) / 100.0);
+                    let is_ceil = pct == 100;
+                    let color = if is_ceil { pal.ceil_line } else { pal.grid_line };
+                    let width = if is_ceil { 1.5 } else { 1.0 };
+                    let dashed = pct != 0;
+                    self.stroke_line(plot_left, py, plot_right, py, color, width, dashed);
 
-            let bps_at_pct = ceil_bps * ((pct as f64) / 100.0);
-            let lbl = format!("{:>3}% {:>7}", pct, short_bps(bps_at_pct));
-            let txt_col = if is_ceil {
-                (239, 68, 68)
-            } else {
-                pal.text_primary
-            };
-            self.draw_text(&lbl, yaxis_rect.x + 5.0, py - 6.0, 11.5, txt_col);
+                    let bps_at_pct = ceil_bps * ((pct as f64) / 100.0);
+                    let lbl = format!("{:>3}% {:>7}", pct, short_bps(bps_at_pct));
+                    let txt_col = if is_ceil { (239, 68, 68) } else { pal.text_primary };
+                    self.draw_text(&lbl, yaxis_rect.x + 5.0, py - 6.0, 11.5, txt_col);
+                }
+            }
+            ScaleType::Logarithmic => {
+                let log_marks = [1_000.0, 10_000.0, 100_000.0, 1_000_000.0, 10_000_000.0, 100_000_000.0, 1_000_000_000.0];
+                for &mark in &log_marks {
+                    if mark > ceil_bps * 1.05 {
+                        continue;
+                    }
+                    let ratio = calc_log_ratio(mark, ceil_bps);
+                    let py = plot_top + plot_h * (1.0 - ratio);
+                    self.stroke_line(plot_left, py, plot_right, py, pal.grid_line, 1.0, true);
+                    let lbl = format!("log {:>8}", short_bps(mark));
+                    self.draw_text(&lbl, yaxis_rect.x + 5.0, py - 5.0, 10.5, pal.text_primary);
+                }
+                // Techo 100%
+                self.stroke_line(plot_left, plot_top, plot_right, plot_top, pal.ceil_line, 1.5, false);
+                let lbl = format!("100% {:>7}", short_bps(ceil_bps));
+                self.draw_text(&lbl, yaxis_rect.x + 5.0, plot_top - 5.0, 11.0, (239, 68, 68));
+            }
         }
 
-        // Grilla vertical de tiempo (cada 60 muestras = 1 minuto, dirección growright)
+        // Grilla vertical de tiempo
         for step in (0..HISTORY_LEN).step_by(60) {
             let px = plot_left + (step as f32 / (HISTORY_LEN - 1) as f32) * plot_w;
             self.stroke_line(px, plot_top, px, plot_bottom, pal.grid_line, 1.0, true);
@@ -433,26 +581,108 @@ impl MrtgRenderer {
 
             for (i, sample) in iface.history.iter().enumerate() {
                 let px = plot_left + (i as f32 / (HISTORY_LEN - 1) as f32) * plot_w;
-                let rx_ratio = (sample.rx_bps / ceil_bps).clamp(0.0, 1.0) as f32;
-                let tx_ratio = (sample.tx_bps / ceil_bps).clamp(0.0, 1.0) as f32;
-                let hd_ratio = ((sample.rx_bps + sample.tx_bps) / ceil_bps).clamp(0.0, 1.0) as f32;
+                let rx_ratio = match scale_type {
+                    ScaleType::Linear => (sample.rx_bps / ceil_bps).clamp(0.0, 1.0) as f32,
+                    ScaleType::Logarithmic => calc_log_ratio(sample.rx_bps, ceil_bps),
+                };
+                let tx_ratio = match scale_type {
+                    ScaleType::Linear => (sample.tx_bps / ceil_bps).clamp(0.0, 1.0) as f32,
+                    ScaleType::Logarithmic => calc_log_ratio(sample.tx_bps, ceil_bps),
+                };
+                let hd_ratio = match scale_type {
+                    ScaleType::Linear => ((sample.rx_bps + sample.tx_bps) / ceil_bps).clamp(0.0, 1.0) as f32,
+                    ScaleType::Logarithmic => calc_log_ratio(sample.rx_bps + sample.tx_bps, ceil_bps),
+                };
 
-                rx_pts.push((px, plot_top + plot_h * (1.0 - rx_ratio)));
-                tx_pts.push((px, plot_top + plot_h * (1.0 - tx_ratio)));
-                hd_pts.push((px, plot_top + plot_h * (1.0 - hd_ratio)));
+                match style {
+                    GraphStyle::ClassicMrtg => {
+                        rx_pts.push((px, plot_top + plot_h * (1.0 - rx_ratio)));
+                        tx_pts.push((px, plot_top + plot_h * (1.0 - tx_ratio)));
+                        hd_pts.push((px, plot_top + plot_h * (1.0 - hd_ratio)));
+                    }
+                    GraphStyle::OpposingWmnet => {
+                        // RX cae desde el techo hacia abajo
+                        rx_pts.push((px, plot_top + rx_ratio * plot_h));
+                        // TX sube desde el suelo hacia arriba
+                        tx_pts.push((px, plot_bottom - tx_ratio * plot_h));
+                    }
+                }
             }
 
-            if iface.duplex.is_shared_medium() && show_half_duplex_total {
-                self.fill_area_under_curve(&hd_pts, plot_bottom, pal.hd_fill);
-                self.stroke_polyline(&hd_pts, pal.hd_stroke, 1.4, true);
+            match style {
+                GraphStyle::ClassicMrtg => {
+                    if iface.duplex.is_shared_medium() && show_half_duplex_total {
+                        self.fill_area_under_curve(&hd_pts, plot_bottom, pal.hd_fill);
+                        self.stroke_polyline(&hd_pts, pal.hd_stroke, 1.4, true);
+                    }
+                    self.fill_area_under_curve(&rx_pts, plot_bottom, pal.rx_fill);
+                    self.stroke_polyline(&rx_pts, pal.rx_stroke, 1.6, false);
+                    self.stroke_polyline(&tx_pts, pal.tx_stroke, 1.8, false);
+                }
+                GraphStyle::OpposingWmnet => {
+                    // RX: relleno hacia el techo (top)
+                    self.fill_area_from_top(&rx_pts, plot_top, pal.rx_fill);
+                    self.stroke_polyline(&rx_pts, pal.rx_stroke, 1.6, false);
+                    // TX: relleno hacia el suelo (bottom)
+                    self.fill_area_under_curve(&tx_pts, plot_bottom, pal.tx_fill);
+                    self.stroke_polyline(&tx_pts, pal.tx_stroke, 1.8, false);
+                }
             }
 
-            self.fill_area_under_curve(&rx_pts, plot_bottom, pal.rx_fill);
-            self.stroke_polyline(&rx_pts, pal.rx_stroke, 1.6, false);
-            self.stroke_polyline(&tx_pts, pal.tx_stroke, 1.8, false);
+            // Marcadores de retención de pico (Peak Hold Lines - IRIX pmchart style)
+            if iface.rx_peak_hold_bps > 1000.0 {
+                let rx_peak_ratio = match scale_type {
+                    ScaleType::Linear => (iface.rx_peak_hold_bps / ceil_bps).clamp(0.0, 1.0) as f32,
+                    ScaleType::Logarithmic => calc_log_ratio(iface.rx_peak_hold_bps, ceil_bps),
+                };
+                let py_rx_peak = match style {
+                    GraphStyle::ClassicMrtg => plot_top + plot_h * (1.0 - rx_peak_ratio),
+                    GraphStyle::OpposingWmnet => plot_top + rx_peak_ratio * plot_h,
+                };
+                self.stroke_line(plot_right - 70.0, py_rx_peak, plot_right, py_rx_peak, pal.rx_stroke, 2.0, false);
+                self.draw_text(&format!("▲ Peak {}", short_bps(iface.rx_peak_hold_bps)), plot_right - 68.0, py_rx_peak - 9.0, 9.5, pal.rx_text);
+            }
+
+            if iface.tx_peak_hold_bps > 1000.0 {
+                let tx_peak_ratio = match scale_type {
+                    ScaleType::Linear => (iface.tx_peak_hold_bps / ceil_bps).clamp(0.0, 1.0) as f32,
+                    ScaleType::Logarithmic => calc_log_ratio(iface.tx_peak_hold_bps, ceil_bps),
+                };
+                let py_tx_peak = match style {
+                    GraphStyle::ClassicMrtg => plot_top + plot_h * (1.0 - tx_peak_ratio),
+                    GraphStyle::OpposingWmnet => plot_bottom - tx_peak_ratio * plot_h,
+                };
+                self.stroke_line(plot_right - 145.0, py_tx_peak, plot_right - 75.0, py_tx_peak, pal.tx_stroke, 2.0, false);
+                self.draw_text(&format!("▲ Peak {}", short_bps(iface.tx_peak_hold_bps)), plot_right - 143.0, py_tx_peak - 9.0, 9.5, pal.tx_text);
+            }
         }
 
         self.stroke_rect(plot_left, plot_top, plot_w, plot_h, pal.card_border, 1.0);
+
+        // Cursor de mira e inspección en pausa (Time-Freeze Crosshair)
+        if freeze_state.is_frozen {
+            if let Some((mx, my)) = freeze_state.hover_pos {
+                if mx >= plot_left && mx <= plot_right && my >= plot_top && my <= plot_bottom {
+                    let crosshair_col = Color::from_rgba8(pal.text_accent.0, pal.text_accent.1, pal.text_accent.2, 230);
+                    self.stroke_line(mx, plot_top, mx, plot_bottom, crosshair_col, 1.2, true);
+                    let ratio_x = ((mx - plot_left) / plot_w).clamp(0.0, 1.0);
+                    let sample_idx = (ratio_x * (HISTORY_LEN - 1) as f32).round() as usize;
+                    if let Some(sample) = iface.history.get(sample_idx) {
+                        let sec_ago = HISTORY_LEN.saturating_sub(1 + sample_idx);
+                        let tip_w = 175.0;
+                        let tip_h = 56.0;
+                        let tip_x = (mx + 8.0).min(plot_right - tip_w - 4.0);
+                        let tip_y = (my - 28.0).clamp(plot_top + 4.0, plot_bottom - tip_h - 4.0);
+
+                        self.fill_rect(tip_x, tip_y, tip_w, tip_h, pal.popup_bg);
+                        self.stroke_rect(tip_x, tip_y, tip_w, tip_h, pal.popup_border, 1.2);
+                        self.draw_text(&format!("Hace -{}s (Muestra #{})", sec_ago, sample_idx), tip_x + 6.0, tip_y + 4.0, 11.0, pal.text_accent);
+                        self.draw_text(&format!("RX: {:>9} ({:>4.1}%)", format_bps(sample.rx_bps), (sample.rx_bps / ceil_bps) * 100.0), tip_x + 6.0, tip_y + 19.0, 11.0, pal.rx_text);
+                        self.draw_text(&format!("TX: {:>9} ({:>4.1}%)", format_bps(sample.tx_bps), (sample.tx_bps / ceil_bps) * 100.0), tip_x + 6.0, tip_y + 34.0, 11.0, pal.tx_text);
+                    }
+                }
+            }
+        }
 
         let (rx_max, rx_avg, rx_cur) = iface.stats_rx();
         let (tx_max, tx_avg, tx_cur) = iface.stats_tx();
@@ -497,10 +727,139 @@ impl MrtgRenderer {
         }
     }
 
+    fn render_processes_drawer(
+        &mut self,
+        top_processes: &[ProcessNetInfo],
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        pal: &Palette,
+    ) {
+        self.fill_rect(x, y, w, h, pal.popup_bg);
+        self.stroke_rect(x, y, w, h, pal.popup_border, 1.2);
+
+        self.draw_text(
+            "⚡ Procesos y Sockets de Red Activos (ss -tupn) — Presioná [P] para ocultar",
+            x + 10.0,
+            y + 6.0,
+            11.5,
+            pal.text_accent,
+        );
+        self.stroke_line(x + 6.0, y + 22.0, x + w - 6.0, y + 22.0, pal.card_border, 1.0, false);
+
+        if top_processes.is_empty() {
+            self.draw_text("No hay sockets TCP/UDP con procesos activos detectados en este momento.", x + 12.0, y + 36.0, 11.0, pal.text_muted);
+            return;
+        }
+
+        let mut py = y + 26.0;
+        for proc in top_processes.iter().take(4) {
+            let pid_str = proc.pid.map(|p| format!("PID {:>5}", p)).unwrap_or_else(|| "        ".to_string());
+            let line = format!(
+                "{:<4} {:<10} {:<14}  {:<19} -> {:<20} [{}]",
+                proc.proto,
+                pid_str,
+                truncate_str(&proc.comm, 14),
+                truncate_str(&proc.local, 19),
+                truncate_str(&proc.peer, 20),
+                proc.state
+            );
+            self.draw_text(&line, x + 10.0, py, 11.0, pal.text_primary);
+            py += 16.0;
+        }
+    }
+
+    fn render_mini_desklet(
+        &mut self,
+        iface: &InterfaceData,
+        scale_mode: ScaleMode,
+        scale_type: ScaleType,
+        pal: &Palette,
+        style: GraphStyle,
+    ) {
+        let w = self.pixmap.width() as f32;
+        let h = self.pixmap.height() as f32;
+
+        self.fill_rect(0.0, 0.0, w, h, pal.card_bg);
+        self.stroke_rect(0.0, 0.0, w, h, pal.card_border, 1.5);
+
+        let rx_active = iface.rx_packets_delta > 0 || iface.history.back().map(|s| s.rx_bps).unwrap_or(0.0) > 1000.0;
+        let tx_active = iface.tx_packets_delta > 0 || iface.history.back().map(|s| s.tx_bps).unwrap_or(0.0) > 1000.0;
+        self.fill_led(12.0, 10.0, 3.5, if rx_active { pal.led_rx_on } else { pal.led_rx_off }, rx_active);
+        self.fill_led(22.0, 10.0, 3.5, if tx_active { pal.led_tx_on } else { pal.led_tx_off }, tx_active);
+
+        let head = format!("{} ({:.0}M)", iface.name, iface.tx_phy_mbps);
+        self.draw_text(&head, 32.0, 4.0, 11.5, pal.text_primary);
+
+        let ceil_bps = iface.effective_ceiling_bps(scale_mode);
+        let ceil_tag = format!("100%:{}", short_bps(ceil_bps));
+        let ctag_w = self.measure_text(&ceil_tag, 10.0);
+        self.draw_text(&ceil_tag, w - ctag_w - 8.0, 4.0, 10.0, pal.text_accent);
+
+        let sp_left = 8.0;
+        let sp_right = w - 8.0;
+        let sp_top = 22.0;
+        let sp_bottom = h - 26.0;
+        let sp_w = sp_right - sp_left;
+        let sp_h = sp_bottom - sp_top;
+
+        self.fill_rect(sp_left, sp_top, sp_w, sp_h, pal.plot_bg);
+        self.stroke_rect(sp_left, sp_top, sp_w, sp_h, pal.card_border, 1.0);
+
+        let n = iface.history.len();
+        if n > 1 {
+            let mut rx_pts = Vec::with_capacity(n);
+            let mut tx_pts = Vec::with_capacity(n);
+            for (i, sample) in iface.history.iter().enumerate() {
+                let px = sp_left + (i as f32 / (HISTORY_LEN - 1) as f32) * sp_w;
+                let rx_r = match scale_type {
+                    ScaleType::Linear => (sample.rx_bps / ceil_bps).clamp(0.0, 1.0) as f32,
+                    ScaleType::Logarithmic => calc_log_ratio(sample.rx_bps, ceil_bps),
+                };
+                let tx_r = match scale_type {
+                    ScaleType::Linear => (sample.tx_bps / ceil_bps).clamp(0.0, 1.0) as f32,
+                    ScaleType::Logarithmic => calc_log_ratio(sample.tx_bps, ceil_bps),
+                };
+
+                match style {
+                    GraphStyle::ClassicMrtg => {
+                        rx_pts.push((px, sp_top + sp_h * (1.0 - rx_r)));
+                        tx_pts.push((px, sp_top + sp_h * (1.0 - tx_r)));
+                    }
+                    GraphStyle::OpposingWmnet => {
+                        rx_pts.push((px, sp_top + rx_r * sp_h));
+                        tx_pts.push((px, sp_bottom - tx_r * sp_h));
+                    }
+                }
+            }
+
+            match style {
+                GraphStyle::ClassicMrtg => {
+                    self.fill_area_under_curve(&rx_pts, sp_bottom, pal.rx_fill);
+                    self.stroke_polyline(&rx_pts, pal.rx_stroke, 1.2, false);
+                    self.stroke_polyline(&tx_pts, pal.tx_stroke, 1.4, false);
+                }
+                GraphStyle::OpposingWmnet => {
+                    self.fill_area_from_top(&rx_pts, sp_top, pal.rx_fill);
+                    self.stroke_polyline(&rx_pts, pal.rx_stroke, 1.2, false);
+                    self.fill_area_under_curve(&tx_pts, sp_bottom, pal.tx_fill);
+                    self.stroke_polyline(&tx_pts, pal.tx_stroke, 1.4, false);
+                }
+            }
+        }
+
+        let (_, _, rx_cur) = iface.stats_rx();
+        let (_, _, tx_cur) = iface.stats_tx();
+        let foot = format!("↓ {:>7}  ↑ {:>7}  [M]", format_bps(rx_cur), format_bps(tx_cur));
+        self.draw_text(&foot, 8.0, h - 18.0, 10.5, pal.text_primary);
+    }
+
     fn render_scale_popup(
         &mut self,
         popup: &ScalePopupState,
         current_scale: ScaleMode,
+        scale_type: ScaleType,
         pal: &Palette,
         win_w: f32,
         win_h: f32,
@@ -508,7 +867,7 @@ impl MrtgRenderer {
         let item_h = 20.0_f32;
         let presets = ScaleMode::PRESETS;
         let pop_w = 320.0_f32.min(win_w - 20.0);
-        let pop_h = 30.0 + (presets.len() as f32) * item_h + 32.0;
+        let pop_h = 48.0 + (presets.len() as f32) * item_h + 34.0;
         let pop_x = 14.0_f32;
         let pop_y = popup.anchor_y.clamp(2.0, (win_h - pop_h - 2.0).max(2.0));
 
@@ -522,23 +881,26 @@ impl MrtgRenderer {
         });
 
         self.draw_text(
-            "Seleccionar Escala 100% (Vínculo / ISP)",
+            "Seleccionar Escala (Vínculo / ISP)",
             pop_x + 10.0,
             pop_y + 6.0,
             12.0,
             pal.text_accent,
         );
+        let type_lbl = format!("Tipo: {} [L: alternar]", scale_type.label());
+        self.draw_text(&type_lbl, pop_x + 10.0, pop_y + 22.0, 10.5, pal.hd_text);
+
         self.stroke_line(
             pop_x + 6.0,
-            pop_y + 23.0,
+            pop_y + 36.0,
             pop_x + pop_w - 6.0,
-            pop_y + 23.0,
+            pop_y + 36.0,
             pal.card_border,
             1.0,
             false,
         );
 
-        let mut cy = pop_y + 26.0;
+        let mut cy = pop_y + 40.0;
         for &preset in presets {
             let is_selected = preset.approx_eq(current_scale);
             let item_rect = HitRect {
@@ -583,6 +945,14 @@ impl MrtgRenderer {
             pal.hd_text
         };
         self.draw_text(&input_display, pop_x + 12.0, cy + 6.0, 11.5, input_col);
+    }
+
+    fn fill_led(&mut self, cx: f32, cy: f32, r: f32, color: Color, glow: bool) {
+        if glow {
+            let glow_col = Color::from_rgba(color.red(), color.green(), color.blue(), 0.35).unwrap_or(color);
+            self.fill_rect(cx - r - 2.0, cy - r - 2.0, (r + 2.0) * 2.0, (r + 2.0) * 2.0, glow_col);
+        }
+        self.fill_rect(cx - r, cy - r, r * 2.0, r * 2.0, color);
     }
 
     fn fill_rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: Color) {
@@ -647,6 +1017,34 @@ impl MrtgRenderer {
         }
         if let Some(&(last_x, _)) = pts.last() {
             pb.line_to(last_x, base_y);
+        }
+        pb.close();
+
+        if let Some(path) = pb.finish() {
+            let mut paint = Paint::default();
+            paint.set_color(color);
+            paint.anti_alias = true;
+            self.pixmap.fill_path(
+                &path,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
+    }
+
+    fn fill_area_from_top(&mut self, pts: &[(f32, f32)], top_y: f32, color: Color) {
+        if pts.len() < 2 {
+            return;
+        }
+        let mut pb = PathBuilder::new();
+        pb.move_to(pts[0].0, top_y);
+        for &(px, py) in pts {
+            pb.line_to(px, py);
+        }
+        if let Some(&(last_x, _)) = pts.last() {
+            pb.line_to(last_x, top_y);
         }
         pb.close();
 
@@ -755,6 +1153,25 @@ impl MrtgRenderer {
             dst_chunk[2] = src_chunk[0]; // R
             dst_chunk[3] = 255;          // A
         }
+    }
+}
+
+fn calc_log_ratio(val_bps: f64, ceil_bps: f64) -> f32 {
+    if val_bps <= 1000.0 {
+        return 0.0;
+    }
+    let log_min = 3.0_f64; // log10(1000) = 3.0 (1 Kbps)
+    let log_max = (ceil_bps.max(10_000.0)).log10();
+    let log_val = val_bps.log10();
+    let span = (log_max - log_min).max(0.1);
+    ((log_val - log_min) / span).clamp(0.0, 1.0) as f32
+}
+
+fn truncate_str(s: &str, max_len: usize) -> String {
+    if s.len() > max_len {
+        format!("{}…", &s[..max_len.saturating_sub(1)])
+    } else {
+        s.to_string()
     }
 }
 

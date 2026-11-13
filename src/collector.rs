@@ -7,6 +7,38 @@ use std::time::Instant;
 pub const HISTORY_LEN: usize = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScaleType {
+    Linear,
+    Logarithmic,
+}
+
+impl ScaleType {
+    pub fn toggle(self) -> Self {
+        match self {
+            ScaleType::Linear => ScaleType::Logarithmic,
+            ScaleType::Logarithmic => ScaleType::Linear,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ScaleType::Linear => "Lineal",
+            ScaleType::Logarithmic => "Logarítmica (log₁₀)",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ProcessNetInfo {
+    pub proto: String,
+    pub pid: Option<u32>,
+    pub comm: String,
+    pub local: String,
+    pub peer: String,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DuplexMode {
     HalfDuplexWifi,
     HalfDuplexWired,
@@ -136,11 +168,20 @@ pub struct InterfaceData {
     pub mcs_detail: String,
     pub last_rx_bytes: u64,
     pub last_tx_bytes: u64,
+    pub last_rx_packets: u64,
+    pub last_tx_packets: u64,
+    pub rx_packets_delta: u64,
+    pub tx_packets_delta: u64,
+    pub rx_peak_hold_bps: f64,
+    pub tx_peak_hold_bps: f64,
+    pub rx_peak_hold_timer: u8,
+    pub tx_peak_hold_timer: u8,
+    pub is_saturated: bool,
     pub history: VecDeque<TrafficSample>,
 }
 
 impl InterfaceData {
-    pub fn new(name: String, rx_bytes: u64, tx_bytes: u64) -> Self {
+    pub fn new(name: String, rx_bytes: u64, tx_bytes: u64, rx_packets: u64, tx_packets: u64) -> Self {
         let mut history = VecDeque::with_capacity(HISTORY_LEN);
         for _ in 0..HISTORY_LEN {
             history.push_back(TrafficSample {
@@ -171,6 +212,15 @@ impl InterfaceData {
             mcs_detail: String::new(),
             last_rx_bytes: rx_bytes,
             last_tx_bytes: tx_bytes,
+            last_rx_packets: rx_packets,
+            last_tx_packets: tx_packets,
+            rx_packets_delta: 0,
+            tx_packets_delta: 0,
+            rx_peak_hold_bps: 0.0,
+            tx_peak_hold_bps: 0.0,
+            rx_peak_hold_timer: 0,
+            tx_peak_hold_timer: 0,
+            is_saturated: false,
             history,
         }
     }
@@ -266,6 +316,8 @@ impl InterfaceData {
 
 pub struct NetworkCollector {
     pub interfaces: BTreeMap<String, InterfaceData>,
+    pub top_processes: Vec<ProcessNetInfo>,
+    pub show_top_processes: bool,
     last_sample_time: Instant,
     tick_counter: u64,
 }
@@ -274,6 +326,8 @@ impl NetworkCollector {
     pub fn new() -> Self {
         let mut collector = Self {
             interfaces: BTreeMap::new(),
+            top_processes: Vec::new(),
+            show_top_processes: false,
             last_sample_time: Instant::now(),
             tick_counter: 0,
         };
@@ -298,18 +352,53 @@ impl NetworkCollector {
                 }
 
                 let cols: Vec<&str> = rest.split_whitespace().collect();
-                if cols.len() < 9 {
+                if cols.len() < 10 {
                     continue;
                 }
                 let rx_bytes = cols[0].parse::<u64>().unwrap_or(0);
+                let rx_packets = cols[1].parse::<u64>().unwrap_or(0);
                 let tx_bytes = cols[8].parse::<u64>().unwrap_or(0);
+                let tx_packets = cols[9].parse::<u64>().unwrap_or(0);
 
                 if let Some(entry) = self.interfaces.get_mut(iface) {
                     if dt >= 0.05 {
                         let d_rx = rx_bytes.saturating_sub(entry.last_rx_bytes);
                         let d_tx = tx_bytes.saturating_sub(entry.last_tx_bytes);
+                        let d_rx_pkt = rx_packets.saturating_sub(entry.last_rx_packets);
+                        let d_tx_pkt = tx_packets.saturating_sub(entry.last_tx_packets);
                         let rx_bps = (d_rx as f64 * 8.0) / dt;
                         let tx_bps = (d_tx as f64 * 8.0) / dt;
+
+                        entry.rx_packets_delta = d_rx_pkt;
+                        entry.tx_packets_delta = d_tx_pkt;
+
+                        // Retención de pico (Peak Hold) estilo IRIX pmchart
+                        if rx_bps >= entry.rx_peak_hold_bps {
+                            entry.rx_peak_hold_bps = rx_bps;
+                            entry.rx_peak_hold_timer = 3;
+                        } else if entry.rx_peak_hold_timer > 0 {
+                            entry.rx_peak_hold_timer -= 1;
+                        } else {
+                            entry.rx_peak_hold_bps = (entry.rx_peak_hold_bps * 0.90).max(rx_bps);
+                        }
+
+                        if tx_bps >= entry.tx_peak_hold_bps {
+                            entry.tx_peak_hold_bps = tx_bps;
+                            entry.tx_peak_hold_timer = 3;
+                        } else if entry.tx_peak_hold_timer > 0 {
+                            entry.tx_peak_hold_timer -= 1;
+                        } else {
+                            entry.tx_peak_hold_bps = (entry.tx_peak_hold_bps * 0.90).max(tx_bps);
+                        }
+
+                        // Alerta de saturación / contención Wi-Fi / Ethernet
+                        let tot_rate = if entry.duplex.is_shared_medium() {
+                            rx_bps + tx_bps
+                        } else {
+                            rx_bps.max(tx_bps)
+                        };
+                        let sat_thresh = if entry.is_wifi { 0.65 } else { 0.90 };
+                        entry.is_saturated = tot_rate >= (entry.negotiated_bps * sat_thresh);
 
                         if entry.history.len() >= HISTORY_LEN {
                             entry.history.pop_front();
@@ -318,10 +407,12 @@ impl NetworkCollector {
                     }
                     entry.last_rx_bytes = rx_bytes;
                     entry.last_tx_bytes = tx_bytes;
+                    entry.last_rx_packets = rx_packets;
+                    entry.last_tx_packets = tx_packets;
                 } else {
                     self.interfaces.insert(
                         iface.to_string(),
-                        InterfaceData::new(iface.to_string(), rx_bytes, tx_bytes),
+                        InterfaceData::new(iface.to_string(), rx_bytes, tx_bytes, rx_packets, tx_packets),
                     );
                 }
             }
@@ -330,6 +421,58 @@ impl NetworkCollector {
         self.tick_counter += 1;
         if self.tick_counter % 3 == 1 {
             self.refresh_link_negotiation();
+        }
+
+        if self.show_top_processes && self.tick_counter % 2 == 0 {
+            self.refresh_top_processes();
+        }
+    }
+
+    pub fn refresh_top_processes(&mut self) {
+        if let Ok(output) = Command::new("ss").args(["-tupn"]).output() {
+            let text = String::from_utf8_lossy(&output.stdout);
+            let mut list = Vec::new();
+            for line in text.lines().skip(1) {
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                if parts.len() < 6 {
+                    continue;
+                }
+                let proto = parts[0].to_string();
+                let state = parts[1].to_string();
+                let local = parts[4].to_string();
+                let peer = parts[5].to_string();
+
+                let mut comm = "desconocido".to_string();
+                let mut pid = None;
+
+                if parts.len() >= 7 {
+                    let proc_str = parts[6..].join(" ");
+                    if let Some(start) = proc_str.find("((\"") {
+                        if let Some(end) = proc_str[start + 3..].find('"') {
+                            comm = proc_str[start + 3..start + 3 + end].to_string();
+                        }
+                    }
+                    if let Some(pstart) = proc_str.find("pid=") {
+                        let rest = &proc_str[pstart + 4..];
+                        let num_str: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                        pid = num_str.parse::<u32>().ok();
+                    }
+                }
+
+                list.push(ProcessNetInfo {
+                    proto,
+                    pid,
+                    comm,
+                    local,
+                    peer,
+                    state,
+                });
+
+                if list.len() >= 6 {
+                    break;
+                }
+            }
+            self.top_processes = list;
         }
     }
 

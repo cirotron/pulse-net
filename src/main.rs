@@ -13,8 +13,11 @@ use x11rb::protocol::xproto::{
 use x11rb::protocol::Event;
 use x11rb::wrapper::ConnectionExt as WrapperConnectionExt;
 
-use crate::collector::{InterfaceData, NetworkCollector, ScaleMode};
-use crate::renderer::{ideal_window_height, MrtgRenderer, ScalePopupState, ThemeMode};
+use crate::collector::{InterfaceData, NetworkCollector, ScaleMode, ScaleType};
+use crate::renderer::{
+    ideal_window_height, FreezeState, GraphStyle, MrtgRenderer, ScalePopupState, ThemeMode,
+    MINI_DESKLET_HEIGHT, MINI_DESKLET_WIDTH,
+};
 
 #[derive(Debug, Clone)]
 enum FilterMode {
@@ -25,7 +28,7 @@ enum FilterMode {
 
 fn print_help() {
     println!(
-        "mrtg-rust — Monitor ultraliviano de tráfico de red estilo MRTG con escala fija al 100%
+        "mrtg-rust (Edición Candy) — Monitor ultraliviano de red con todos los chiches visuales
 
 USO:
     mrtg-rust [OPCIONES] [INTERFAZ]
@@ -39,16 +42,26 @@ OPCIONES:
     -c, --classic      Iniciar con el tema claro clásico de MRTG
     -g, --goodput      Iniciar con el 100% fijado al Goodput efectivo CSMA/CA (65% PHY)
     -z, --autoscale    Iniciar en modo Auto-Escala
+    -o, --opuesto      Iniciar con gráfico simétrico opuesto (wmnet style)
+    -l, --log          Iniciar en modo de escala logarítmica (log₁₀)
+    -m, --mini         Iniciar en modo Mini-Desklet compacto flotante
+    -p, --proc         Iniciar con el cajón de procesos y sockets top abierto
     -h, --help         Mostrar esta ayuda
 
 INTERACCIÓN CON EL MOUSE:
     Doble Clic en un Gráfico  Mostrar únicamente ese gráfico (achicando la ventana) o volver a mostrar todos
-    Clic Izquierdo en Eje Y   Abrir selector de escala (Vínculo PHY, 65%, ISP 50/100/200/300/500/600/1000 Mbps o manual)
+    Clic Izquierdo en Eje Y   Abrir selector de escala (Vínculo PHY, 65%, ISP 50..1000 Mbps o manual)
     Clic Derecho en Eje Y     Pasar rápidamente al siguiente preset de escala
     Rueda del Mouse en Eje Y  Subir / bajar entre las escalas predefinidas
+    Hover en Modo Pausa       Mover el cursor de mira (Crosshair) con tooltip de fecha y velocidades
 
 ATAJOS DE TECLADO EN LA VENTANA:
-    U                  Alternar entre los modos de escala
+    Espacio            Pausar / Congelar el tiempo (Time-Freeze) y explorar el historial con el mouse
+    O                  Alternar estilo de gráfico: Clásico MRTG <-> Simétrico Opuesto (wmnet)
+    L                  Alternar escala: Lineal <-> Logarítmica (log₁₀)
+    M / D              Alternar modo Mini-Desklet flotante compacto (Always-on-top)
+    P                  Mostrar / ocultar cajón de procesos y sockets top (ss -tupn)
+    U                  Alternar modos de escala fija / ISP / auto-escala
     H                  Mostrar / ocultar curva de ocupación total Half-Duplex (RX + TX)
     T                  Alternar tema: Oscuro <-> Clásico MRTG Claro
     A                  Mostrar todas las interfaces activas apiladas
@@ -90,8 +103,9 @@ fn resize_window_to_fit<C: Connection>(
     cur_h: &mut u32,
     renderer: &mut MrtgRenderer,
     num_graphs: usize,
+    show_processes: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let target_h = ideal_window_height(num_graphs);
+    let target_h = ideal_window_height(num_graphs, show_processes);
     *cur_h = target_h;
     renderer.resize(cur_w, target_h);
     conn.configure_window(
@@ -108,9 +122,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().skip(1).collect();
     let mut filter_mode = FilterMode::AllActive;
     let mut scale_mode = ScaleMode::UnscaledPhy100;
+    let mut scale_type = ScaleType::Linear;
+    let mut graph_style = GraphStyle::ClassicMrtg;
     let mut theme_mode = ThemeMode::DarkMrtg;
     let mut show_half_duplex_total = true;
     let mut show_inactive = false;
+    let mut is_mini_desklet = false;
+    let mut start_with_proc = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -132,6 +150,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "-z" | "--autoscale" => {
                 scale_mode = ScaleMode::AutoScale;
             }
+            "-o" | "--opuesto" | "--wmnet" => {
+                graph_style = GraphStyle::OpposingWmnet;
+            }
+            "-l" | "--log" => {
+                scale_type = ScaleType::Logarithmic;
+            }
+            "-m" | "--mini" | "--desklet" => {
+                is_mini_desklet = true;
+            }
+            "-p" | "--proc" => {
+                start_with_proc = true;
+            }
             "-i" | "--isp" => {
                 if let Some(next_val) = args.get(i + 1) {
                     if let Ok(mbps) = next_val.parse::<f64>() {
@@ -151,6 +181,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let mut collector = NetworkCollector::new();
+    if start_with_proc {
+        collector.show_top_processes = true;
+        collector.refresh_top_processes();
+    }
+
     let initial_graphs = count_visible_interfaces(&collector, &filter_mode, show_inactive);
 
     let (conn, screen_num) = x11rb::connect(None)?;
@@ -158,8 +193,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let win_id: Window = conn.generate_id()?;
     let gc_id: Gcontext = conn.generate_id()?;
 
-    let init_w: u16 = 880;
-    let init_h: u16 = ideal_window_height(initial_graphs) as u16;
+    let (init_w, init_h) = if is_mini_desklet {
+        (MINI_DESKLET_WIDTH as u16, MINI_DESKLET_HEIGHT as u16)
+    } else {
+        (880u16, ideal_window_height(initial_graphs, collector.show_top_processes) as u16)
+    };
 
     let win_aux = CreateWindowAux::new()
         .background_pixel(screen.black_pixel)
@@ -167,7 +205,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             EventMask::EXPOSURE
                 | EventMask::STRUCTURE_NOTIFY
                 | EventMask::KEY_PRESS
-                | EventMask::BUTTON_PRESS,
+                | EventMask::BUTTON_PRESS
+                | EventMask::POINTER_MOTION,
         );
 
     conn.create_window(
@@ -184,7 +223,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &win_aux,
     )?;
 
-    let title = "MRTG-Rust — Tráfico TX/RX (Escala Fija 100% Vínculo / ISP)";
+    let title = "MRTG-Rust (Candy) — Monitor de Tráfico TX/RX";
     conn.change_property8(
         PropMode::REPLACE,
         win_id,
@@ -200,6 +239,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .atom;
     let net_wm_name = conn.intern_atom(false, b"_NET_WM_NAME")?.reply()?.atom;
     let utf8_string = conn.intern_atom(false, b"UTF8_STRING")?.reply()?.atom;
+    let net_wm_state = conn.intern_atom(false, b"_NET_WM_STATE")?.reply()?.atom;
+    let net_wm_state_above = conn.intern_atom(false, b"_NET_WM_STATE_ABOVE")?.reply()?.atom;
 
     conn.change_property8(
         PropMode::REPLACE,
@@ -216,19 +257,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &[wm_delete_window],
     )?;
 
+    if is_mini_desklet {
+        conn.change_property32(
+            PropMode::REPLACE,
+            win_id,
+            net_wm_state,
+            AtomEnum::ATOM,
+            &[net_wm_state_above],
+        )?;
+    }
+
     conn.create_gc(gc_id, win_id, &Default::default())?;
     conn.map_window(win_id)?;
     conn.flush()?;
 
     let mut renderer = MrtgRenderer::new(init_w as u32, init_h as u32);
     let mut popup = ScalePopupState::new();
+    let mut freeze_state = FreezeState::default();
 
     let mut cur_w = init_w as u32;
     let mut cur_h = init_h as u32;
+    let mut saved_normal_size = (880u32, ideal_window_height(initial_graphs, collector.show_top_processes));
     let mut needs_redraw = true;
     let mut last_tick = Instant::now();
 
-    // Estado para detección de doble clic
     let mut last_click_time: Option<Instant> = None;
     let mut last_click_pos: (f32, f32) = (0.0, 0.0);
 
@@ -253,6 +305,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Event::ClientMessage(ev) => {
                     if is_delete_message(&ev, wm_delete_window) {
                         return Ok(());
+                    }
+                }
+                Event::MotionNotify(ev) => {
+                    if freeze_state.is_frozen {
+                        freeze_state.hover_pos = Some((ev.event_x as f32, ev.event_y as f32));
+                        needs_redraw = true;
                     }
                 }
                 Event::ButtonPress(ev) => {
@@ -298,7 +356,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     needs_redraw = true;
                                     last_click_time = None;
                                 } else {
-                                    // Verificar si fue doble clic sobre alguno de los gráficos
                                     let now_click = Instant::now();
                                     let is_double_click = if let Some(prev_t) = last_click_time {
                                         now_click.duration_since(prev_t) <= Duration::from_millis(400)
@@ -338,6 +395,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                                 &mut cur_h,
                                                 &mut renderer,
                                                 vis_count,
+                                                collector.show_top_processes,
                                             )?;
                                             needs_redraw = true;
                                         }
@@ -348,7 +406,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                             }
                         }
-                        // Clic Derecho (3): ciclar directamente al siguiente preset si clickea en eje Y
+                        // Clic Derecho (3)
                         3 => {
                             let hit_yaxis = renderer
                                 .yaxis_hitboxes
@@ -359,7 +417,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 needs_redraw = true;
                             }
                         }
-                        // Rueda hacia arriba (4)
+                        // Rueda arriba (4)
                         4 => {
                             let hit_yaxis = renderer
                                 .yaxis_hitboxes
@@ -370,7 +428,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 needs_redraw = true;
                             }
                         }
-                        // Rueda hacia abajo (5)
+                        // Rueda abajo (5)
                         5 => {
                             let hit_yaxis = renderer
                                 .yaxis_hitboxes
@@ -394,14 +452,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             continue;
                         }
                         match ev.detail {
-                            // Backspace (22)
-                            22 => {
+                            22 => { // Backspace
                                 popup.custom_input.pop();
                                 needs_redraw = true;
                                 continue;
                             }
-                            // Enter (36) o KP_Enter (104)
-                            36 | 104 => {
+                            36 | 104 => { // Enter
                                 if let Ok(val) = popup.custom_input.trim().parse::<f64>() {
                                     if val > 0.0 {
                                         scale_mode = ScaleMode::FixedMbps(val);
@@ -412,8 +468,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 needs_redraw = true;
                                 continue;
                             }
-                            // Escape (9) cierra el popup
-                            9 => {
+                            9 => { // Escape
                                 popup.is_open = false;
                                 popup.custom_input.clear();
                                 needs_redraw = true;
@@ -426,22 +481,92 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     match ev.detail {
                         // Q (24) o Escape (9)
                         24 | 9 => return Ok(()),
+                        // Espacio (65): Pausar / Descongelar visualización
+                        65 => {
+                            freeze_state.is_frozen = !freeze_state.is_frozen;
+                            if !freeze_state.is_frozen {
+                                freeze_state.hover_pos = None;
+                            }
+                            needs_redraw = true;
+                        }
+                        // O (32): Alternar Clásico MRTG <-> Opuesto wmnet
+                        32 => {
+                            graph_style = graph_style.toggle();
+                            needs_redraw = true;
+                        }
+                        // L (46): Alternar Lineal <-> Logarítmica
+                        46 => {
+                            scale_type = scale_type.toggle();
+                            needs_redraw = true;
+                        }
+                        // M (58) o D (40): Alternar Mini-Desklet
+                        58 | 40 => {
+                            is_mini_desklet = !is_mini_desklet;
+                            if is_mini_desklet {
+                                saved_normal_size = (cur_w, cur_h);
+                                cur_w = MINI_DESKLET_WIDTH;
+                                cur_h = MINI_DESKLET_HEIGHT;
+                                renderer.resize(cur_w, cur_h);
+                                conn.configure_window(
+                                    win_id,
+                                    &ConfigureWindowAux::new().width(cur_w).height(cur_h),
+                                )?;
+                                conn.change_property32(
+                                    PropMode::REPLACE,
+                                    win_id,
+                                    net_wm_state,
+                                    AtomEnum::ATOM,
+                                    &[net_wm_state_above],
+                                )?;
+                            } else {
+                                cur_w = saved_normal_size.0;
+                                cur_h = saved_normal_size.1;
+                                renderer.resize(cur_w, cur_h);
+                                conn.configure_window(
+                                    win_id,
+                                    &ConfigureWindowAux::new().width(cur_w).height(cur_h),
+                                )?;
+                                conn.delete_property(win_id, net_wm_state)?;
+                            }
+                            conn.flush()?;
+                            needs_redraw = true;
+                        }
+                        // P (33): Cajón de procesos top
+                        33 => {
+                            collector.show_top_processes = !collector.show_top_processes;
+                            if collector.show_top_processes {
+                                collector.refresh_top_processes();
+                            }
+                            if !is_mini_desklet {
+                                let vis_count = count_visible_interfaces(&collector, &filter_mode, show_inactive);
+                                resize_window_to_fit(
+                                    &conn,
+                                    win_id,
+                                    cur_w,
+                                    &mut cur_h,
+                                    &mut renderer,
+                                    vis_count,
+                                    collector.show_top_processes,
+                                )?;
+                            }
+                            needs_redraw = true;
+                        }
                         // U (30): cambiar modo de escala
                         30 => {
                             scale_mode = scale_mode.next();
                             needs_redraw = true;
                         }
-                        // H (43): alternar curva de ocupación total Half-Duplex
+                        // H (43): alternar curva Half-Duplex
                         43 => {
                             show_half_duplex_total = !show_half_duplex_total;
                             needs_redraw = true;
                         }
-                        // T (28): alternar tema oscuro / clásico MRTG
+                        // T (28): alternar tema
                         28 => {
                             theme_mode = theme_mode.toggle();
                             needs_redraw = true;
                         }
-                        // A (38): todas las interfaces activas
+                        // A (38): todas las interfaces
                         38 => {
                             filter_mode = FilterMode::AllActive;
                             let vis_count = count_visible_interfaces(
@@ -456,10 +581,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 &mut cur_h,
                                 &mut renderer,
                                 vis_count,
+                                collector.show_top_processes,
                             )?;
                             needs_redraw = true;
                         }
-                        // I (31): alternar mostrar interfaces inactivas
+                        // I (31): alternar inactivas
                         31 => {
                             show_inactive = !show_inactive;
                             let vis_count = count_visible_interfaces(
@@ -474,10 +600,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 &mut cur_h,
                                 &mut renderer,
                                 vis_count,
+                                collector.show_top_processes,
                             )?;
                             needs_redraw = true;
                         }
-                        // 1..4 (keycodes 10..13)
+                        // 1..4 (10..13)
                         code @ 10..=13 => {
                             let idx = (code - 10) as usize;
                             filter_mode = FilterMode::SingleIndex(idx);
@@ -493,6 +620,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 &mut cur_h,
                                 &mut renderer,
                                 vis_count,
+                                collector.show_top_processes,
                             )?;
                             needs_redraw = true;
                         }
@@ -546,10 +674,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             renderer.render(
                 &selected,
                 scale_mode,
+                scale_type,
                 theme_mode,
+                graph_style,
                 show_half_duplex_total,
                 &filter_label,
                 &popup,
+                freeze_state,
+                &collector.top_processes,
+                collector.show_top_processes,
+                is_mini_desklet,
             );
 
             present_buffer_chunked(
@@ -565,7 +699,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             needs_redraw = false;
         }
 
-        thread::sleep(Duration::from_millis(40));
+        thread::sleep(Duration::from_millis(30));
     }
 }
 
