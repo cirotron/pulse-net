@@ -2,13 +2,13 @@
 
 Monitor gráfico nativo ultraliviano para Linux escrito en **Rust**, inspirado en el clásico **MRTG (Multi Router Traffic Grapher)** de Tobi Oetiker, diseñado para mostrar el tráfico **RX / TX** de cada interfaz de red con **escala fija (`Unscaled`) donde el 100% equivale a la capacidad negociada del vínculo o al ancho de banda contratado al ISP**, contemplando enlaces **Half-Duplex (Wi-Fi 802.11 CSMA/CA)** y **Full-Duplex (Ethernet)**.
 
-El proyecto está organizado en dos ramas y binarios:
-* **Rama `minimal` (`mrtg-minimal`):** Edición purista, hiper-reducida, centrada exclusivamente en la escala fija al 100% y el aislamiento con doble clic sin distracciones.
-* **Rama `candy` (`mrtg-rust`):** Edición con "todos los chiches", que incorpora las técnicas visuales e interactivas más destacadas de **Solaris, NeXTSTEP/macOS, OS/2 Warp, BeOS, IRIX, BSD/X11 y Windows NT-11**.
+El proyecto está unificado en una única rama de desarrollo principal (**`main`**) con soporte **multi-call y flag `--minimal`**:
+* **Modo Completo (`mrtg-rust`):** Incluye todos los chiches visuales e interactivos inspirados en **Solaris, NeXTSTEP/macOS, OS/2 Warp, BeOS, IRIX, BSD/X11 y Windows NT-11**.
+* **Modo Minimalista (`mrtg-rust --minimal` o invocando el symlink `mrtg-minimal`):** Desactiva LEDs, picos y cajones, brindando una experiencia limpia, sobria y purista del MRTG clásico original.
 
 ---
 
-## Características de la Edición Candy
+## Características de la Aplicación
 
 1. **Gráfico Simétrico Opuesto (`wmnet` X11 style — Tecla `O`):**
    - En lugar de superponer RX y TX sobre el mismo suelo, RX (bajada) crece desde el techo de la ventana hacia abajo, y TX (subida) crece desde el suelo hacia arriba. Ambos se encuentran en el centro sin solaparse, permitiendo una lectura instantánea de asimetría o saturación.
@@ -62,8 +62,14 @@ El proyecto está organizado en dos ramas y binarios:
 ## Uso desde la Terminal
 
 ```bash
-# Ejecutar la edición Candy (con todos los chiches)
+# Ejecutar en modo completo (con todos los chiches)
 mrtg-rust
+
+# Ejecutar en modo minimalista puro (sin chiches, estilo MRTG clásico)
+mrtg-rust --minimal
+
+# O directamente mediante el symlink multi-call incorporado:
+mrtg-minimal
 
 # Iniciar en modo Mini-Desklet flotante
 mrtg-rust --mini wlp3s0
@@ -73,7 +79,4 @@ mrtg-rust --opuesto --log wlp3s0
 
 # Iniciar con el cajón de procesos abierto y escala fija ISP a 300 Mbps
 mrtg-rust --isp 300 --proc wlp3s0
-
-# Ejecutar la edición purista mínima original
-mrtg-minimal
 ```
