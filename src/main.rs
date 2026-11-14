@@ -37,6 +37,7 @@ ARGUMENTOS:
     [INTERFAZ]         Opcional: iniciar mostrando solo esta interfaz (ej. wlp3s0)
 
 OPCIONES:
+    --minimal          Iniciar en modo minimalista puro (sin LEDs, peak hold ni chiches)
     -a, --all          Mostrar todas las interfaces de red (incluyendo inactivas)
     -i, --isp <MBPS>   Iniciar con escala fija al ancho de banda ISP en Mbps (ej. --isp 300)
     -c, --classic      Iniciar con el tema claro clásico de MRTG
@@ -120,6 +121,8 @@ fn resize_window_to_fit<C: Connection>(
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().skip(1).collect();
+    let prog_name = env::args().next().unwrap_or_default();
+    let mut is_minimal_mode = prog_name.ends_with("mrtg-minimal");
     let mut filter_mode = FilterMode::AllActive;
     let mut scale_mode = ScaleMode::UnscaledPhy100;
     let mut scale_type = ScaleType::Linear;
@@ -136,6 +139,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "-h" | "--help" => {
                 print_help();
                 return Ok(());
+            }
+            "--minimal" => {
+                is_minimal_mode = true;
             }
             "-a" | "--all" => {
                 filter_mode = FilterMode::AllActive;
@@ -684,6 +690,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &collector.top_processes,
                 collector.show_top_processes,
                 is_mini_desklet,
+                is_minimal_mode,
             );
 
             present_buffer_chunked(

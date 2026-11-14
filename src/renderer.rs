@@ -275,6 +275,7 @@ impl MrtgRenderer {
         top_processes: &[ProcessNetInfo],
         show_top_processes: bool,
         is_mini_desklet: bool,
+        is_minimal: bool,
     ) {
         self.yaxis_hitboxes.clear();
         self.card_hitboxes.clear();
@@ -299,33 +300,51 @@ impl MrtgRenderer {
         self.fill_rect(0.0, 0.0, w, TOP_BAR_HEIGHT, pal.card_bg);
         self.stroke_line(0.0, TOP_BAR_HEIGHT, w, TOP_BAR_HEIGHT, pal.card_border, 1.0, false);
 
-        let freeze_tag = if freeze_state.is_frozen {
-            " [⏸ CONGELADO / TIME-FREEZE]"
-        } else {
-            ""
-        };
-        let header_left = format!(
-            "MRTG-Rust  |  {}  |  Escala: {} ({})  |  Estilo: {}{}",
-            filter_label,
-            scale_mode.label(),
-            scale_type.label(),
-            style.label(),
-            freeze_tag
-        );
-        let left_col = if freeze_state.is_frozen {
-            pal.text_alert
-        } else {
-            pal.text_primary
-        };
-        self.draw_text(&header_left, 10.0, 8.0, 12.5, left_col);
+        if is_minimal {
+            let header_left = format!(
+                "MRTG-Rust (Minimal)  |  {}  |  Escala: {}",
+                filter_label,
+                scale_mode.label()
+            );
+            self.draw_text(&header_left, 10.0, 8.0, 13.0, pal.text_primary);
 
-        let header_right = format!(
-            "[Espacio] Pausa  [O] Opuesto  [L] Log  [M] Mini  [P] Procesos ({})  [T] Tema",
-            if show_top_processes { "ON" } else { "OFF" }
-        );
-        let right_w = self.measure_text(&header_right, 11.0);
-        if w - right_w - 10.0 > 440.0 {
-            self.draw_text(&header_right, w - right_w - 10.0, 9.0, 11.0, pal.text_muted);
+            let header_right = format!(
+                "[Doble Clic] Solo 1/Todas  [Clic Eje Y] Escala  [H] Half-Duplex: {}  [T] Tema",
+                if show_half_duplex_total { "ON" } else { "OFF" }
+            );
+            let right_w = self.measure_text(&header_right, 11.5);
+            if w - right_w - 10.0 > 360.0 {
+                self.draw_text(&header_right, w - right_w - 10.0, 9.0, 11.5, pal.text_muted);
+            }
+        } else {
+            let freeze_tag = if freeze_state.is_frozen {
+                " [⏸ CONGELADO / TIME-FREEZE]"
+            } else {
+                ""
+            };
+            let header_left = format!(
+                "MRTG-Rust  |  {}  |  Escala: {} ({})  |  Estilo: {}{}",
+                filter_label,
+                scale_mode.label(),
+                scale_type.label(),
+                style.label(),
+                freeze_tag
+            );
+            let left_col = if freeze_state.is_frozen {
+                pal.text_alert
+            } else {
+                pal.text_primary
+            };
+            self.draw_text(&header_left, 10.0, 8.0, 12.5, left_col);
+
+            let header_right = format!(
+                "[Espacio] Pausa  [O] Opuesto  [L] Log  [M] Mini  [P] Procesos ({})  [T] Tema",
+                if show_top_processes { "ON" } else { "OFF" }
+            );
+            let right_w = self.measure_text(&header_right, 11.0);
+            if w - right_w - 10.0 > 440.0 {
+                self.draw_text(&header_right, w - right_w - 10.0, 9.0, 11.0, pal.text_muted);
+            }
         }
 
         if interfaces.is_empty() {
@@ -366,11 +385,12 @@ impl MrtgRenderer {
                 style,
                 show_half_duplex_total,
                 freeze_state,
+                is_minimal,
                 &pal,
             );
         }
 
-        if show_top_processes {
+        if !is_minimal && show_top_processes {
             let drawer_y = h - PROCESS_DRAWER_HEIGHT - 2.0;
             self.render_processes_drawer(top_processes, CARD_PAD, drawer_y, w - CARD_PAD * 2.0, PROCESS_DRAWER_HEIGHT, &pal);
         }
@@ -395,19 +415,20 @@ impl MrtgRenderer {
         style: GraphStyle,
         show_half_duplex_total: bool,
         freeze_state: FreezeState,
+        is_minimal: bool,
         pal: &Palette,
     ) {
-        let card_bg = if iface.is_saturated {
+        let card_bg = if !is_minimal && iface.is_saturated {
             pal.card_alert_bg
         } else {
             pal.card_bg
         };
-        let card_border = if iface.is_saturated {
+        let card_border = if !is_minimal && iface.is_saturated {
             pal.card_alert_border
         } else {
             pal.card_border
         };
-        let border_w = if iface.is_saturated { 1.8 } else { 1.0 };
+        let border_w = if !is_minimal && iface.is_saturated { 1.8 } else { 1.0 };
 
         self.fill_rect(x, y, w, h, card_bg);
         self.stroke_rect(x, y, w, h, card_border, border_w);
@@ -416,13 +437,15 @@ impl MrtgRenderer {
         let max_bytes_per_sec = ceil_bps / 8.0;
 
         // LEDs de tráfico en tiempo real (Win95/OS2 Pulse style)
-        let rx_active = iface.rx_packets_delta > 0 || iface.history.back().map(|s| s.rx_bps).unwrap_or(0.0) > 1000.0;
-        let tx_active = iface.tx_packets_delta > 0 || iface.history.back().map(|s| s.tx_bps).unwrap_or(0.0) > 1000.0;
-        self.fill_led(x + 16.0, y + 13.0, 4.0, if rx_active { pal.led_rx_on } else { pal.led_rx_off }, rx_active);
-        self.draw_text("RX", x + 24.0, y + 7.0, 10.0, if rx_active { pal.rx_text } else { pal.text_muted });
+        if !is_minimal {
+            let rx_active = iface.rx_packets_delta > 0 || iface.history.back().map(|s| s.rx_bps).unwrap_or(0.0) > 1000.0;
+            let tx_active = iface.tx_packets_delta > 0 || iface.history.back().map(|s| s.tx_bps).unwrap_or(0.0) > 1000.0;
+            self.fill_led(x + 16.0, y + 13.0, 4.0, if rx_active { pal.led_rx_on } else { pal.led_rx_off }, rx_active);
+            self.draw_text("RX", x + 24.0, y + 7.0, 10.0, if rx_active { pal.rx_text } else { pal.text_muted });
 
-        self.fill_led(x + 46.0, y + 13.0, 4.0, if tx_active { pal.led_tx_on } else { pal.led_tx_off }, tx_active);
-        self.draw_text("TX", x + 54.0, y + 7.0, 10.0, if tx_active { pal.tx_text } else { pal.text_muted });
+            self.fill_led(x + 46.0, y + 13.0, 4.0, if tx_active { pal.led_tx_on } else { pal.led_tx_off }, tx_active);
+            self.draw_text("TX", x + 54.0, y + 7.0, 10.0, if tx_active { pal.tx_text } else { pal.text_muted });
+        }
 
         let wifi_extra = if iface.is_wifi {
             let sig = iface
@@ -437,7 +460,7 @@ impl MrtgRenderer {
             String::new()
         };
 
-        let sat_badge = if iface.is_saturated {
+        let sat_badge = if !is_minimal && iface.is_saturated {
             if iface.is_wifi {
                 " [⚠️ SATURACIÓN CSMA/CA >65%]"
             } else {
@@ -455,12 +478,13 @@ impl MrtgRenderer {
             wifi_extra,
             sat_badge
         );
-        let title_col = if iface.is_saturated {
+        let title_col = if !is_minimal && iface.is_saturated {
             pal.text_alert
         } else {
             pal.text_primary
         };
-        self.draw_text(&title_left, x + 76.0, y + 6.0, 12.5, title_col);
+        let title_x = if is_minimal { x + 10.0 } else { x + 76.0 };
+        self.draw_text(&title_left, title_x, y + 6.0, 12.5, title_col);
 
         let title_right = format!(
             "[▾ 100% Escala = {} (MaxBytes: {:.1} MB/s)]",
@@ -630,7 +654,7 @@ impl MrtgRenderer {
             }
 
             // Marcadores de retención de pico (Peak Hold Lines - IRIX pmchart style)
-            if iface.rx_peak_hold_bps > 1000.0 {
+            if !is_minimal && iface.rx_peak_hold_bps > 1000.0 {
                 let rx_peak_ratio = match scale_type {
                     ScaleType::Linear => (iface.rx_peak_hold_bps / ceil_bps).clamp(0.0, 1.0) as f32,
                     ScaleType::Logarithmic => calc_log_ratio(iface.rx_peak_hold_bps, ceil_bps),
@@ -643,7 +667,7 @@ impl MrtgRenderer {
                 self.draw_text(&format!("▲ Peak {}", short_bps(iface.rx_peak_hold_bps)), plot_right - 68.0, py_rx_peak - 9.0, 9.5, pal.rx_text);
             }
 
-            if iface.tx_peak_hold_bps > 1000.0 {
+            if !is_minimal && iface.tx_peak_hold_bps > 1000.0 {
                 let tx_peak_ratio = match scale_type {
                     ScaleType::Linear => (iface.tx_peak_hold_bps / ceil_bps).clamp(0.0, 1.0) as f32,
                     ScaleType::Logarithmic => calc_log_ratio(iface.tx_peak_hold_bps, ceil_bps),
@@ -660,7 +684,7 @@ impl MrtgRenderer {
         self.stroke_rect(plot_left, plot_top, plot_w, plot_h, pal.card_border, 1.0);
 
         // Cursor de mira e inspección en pausa (Time-Freeze Crosshair)
-        if freeze_state.is_frozen {
+        if !is_minimal && freeze_state.is_frozen {
             if let Some((mx, my)) = freeze_state.hover_pos {
                 if mx >= plot_left && mx <= plot_right && my >= plot_top && my <= plot_bottom {
                     let crosshair_col = Color::from_rgba8(pal.text_accent.0, pal.text_accent.1, pal.text_accent.2, 230);
