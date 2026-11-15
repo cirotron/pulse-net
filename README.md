@@ -98,3 +98,12 @@ pnet --opuesto --log wlp3s0
 # Iniciar con el cajón de procesos abierto y escala fija ISP a 300 Mbps
 pnet --isp 300 --proc wlp3s0
 ```
+
+---
+
+## Documentación Técnica Adicional
+
+* [`docs/MULTI_OS_NETWORK_MONITORS.md`](file:///home/ciro/pulse-net/docs/MULTI_OS_NETWORK_MONITORS.md): **Monitores Gráficos de Red en Sistemas Operativos Clásicos y Modernos** (Solaris `kstat`/`nicstat`, BSD `wmnet`/`bmon`, NeXTSTEP/macOS AppIcons, OS/2 Warp `PULSE.EXE`, BeOS Replicants, SGI IRIX `pmchart`, Windows NT a 11 y las 12 ideas de ingeniería de `pulse-net`).
+* [`docs/ARCHITECTURE.md`](file:///home/ciro/pulse-net/docs/ARCHITECTURE.md): Arquitectura interna del pipeline 2D puro en CPU (`tiny-skia` + `x11rb`) y transferencia franjeada X11.
+* [`docs/NETWORK_MODEL.md`](file:///home/ciro/pulse-net/docs/NETWORK_MODEL.md): Modelo físico de red: Escala fija (`Unscaled`), Full-Duplex vs. Half-Duplex CSMA/CA y telemetría `nl80211`.
+* [`docs/BENCHMARKS_AND_COMPARISON.md`](file:///home/ciro/pulse-net/docs/BENCHMARKS_AND_COMPARISON.md): Comparativa de consumo de memoria RAM y CPU frente a Sniffnet, Netdata, Grafana y scripts Python.
