@@ -40,7 +40,7 @@ impl ThemeMode {
     pub fn label(self) -> &'static str {
         match self {
             ThemeMode::DarkMrtg => "Oscuro",
-            ThemeMode::ClassicLightMrtg => "Clásico MRTG Claro",
+            ThemeMode::ClassicLightMrtg => "Clásico Claro",
         }
     }
 }
@@ -61,7 +61,7 @@ impl GraphStyle {
 
     pub fn label(self) -> &'static str {
         match self {
-            GraphStyle::ClassicMrtg => "Clásico MRTG",
+            GraphStyle::ClassicMrtg => "Clásico Pulse",
             GraphStyle::OpposingWmnet => "Opuesto (wmnet)",
         }
     }
@@ -207,7 +207,9 @@ impl Palette {
     }
 }
 
-pub struct MrtgRenderer {
+pub type MrtgRenderer = PulseNetRenderer;
+
+pub struct PulseNetRenderer {
     font_bytes: Vec<u8>,
     pub pixmap: Pixmap,
     pub x11_bgra_buf: Vec<u8>,
@@ -217,7 +219,7 @@ pub struct MrtgRenderer {
     pub popup_box_hitbox: Option<HitRect>,
 }
 
-impl MrtgRenderer {
+impl PulseNetRenderer {
     pub fn new(width: u32, height: u32) -> Self {
         let font_bytes = Self::load_embedded_or_system_font();
         let pixmap = Pixmap::new(width.max(1), height.max(1)).expect("Error al crear pixmap");
@@ -302,7 +304,7 @@ impl MrtgRenderer {
 
         if is_minimal {
             let header_left = format!(
-                "MRTG-Rust (Minimal)  |  {}  |  Escala: {}",
+                "Pulse-Net (Minimal)  |  {}  |  Escala: {}",
                 filter_label,
                 scale_mode.label()
             );
@@ -323,7 +325,7 @@ impl MrtgRenderer {
                 ""
             };
             let header_left = format!(
-                "MRTG-Rust  |  {}  |  Escala: {} ({})  |  Estilo: {}{}",
+                "Pulse-Net  |  {}  |  Escala: {} ({})  |  Estilo: {}{}",
                 filter_label,
                 scale_mode.label(),
                 scale_type.label(),

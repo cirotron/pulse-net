@@ -1,6 +1,6 @@
-# Arquitectura Interna de `mrtg-rust`
+# Arquitectura Interna de `pulse-net` (`pnet`) — Suite Pulse
 
-Este documento describe las decisiones de diseño e ingeniería tomadas en `mrtg-rust` para lograr un consumo de memoria y CPU un orden de magnitud menor que los monitores gráficos convencionales.
+Este documento describe las decisiones de diseño e ingeniería tomadas en `pulse-net` para lograr un consumo de memoria y CPU un orden de magnitud menor que los monitores gráficos convencionales.
 
 ---
 
@@ -17,7 +17,7 @@ La mayoría de los frameworks GUI modernos en Rust (`iced`, `egui`/`eframe`, `be
 flowchart LR
     A["/proc/net/dev (Kernel RAM)"] -->|Cada 1s| B["NetworkCollector (src/collector.rs)"]
     C["sysfs + iw nl80211"] -->|Cada 3s| B
-    B -->|VecDeque 300 muestras| D["MrtgRenderer (src/renderer.rs)"]
+    B -->|VecDeque 300 muestras| D["PulseNetRenderer (src/renderer.rs)"]
     D -->|tiny-skia + ab_glyph| E["Buffer BGRA en RAM"]
     E -->|PutImage por franjas| F["Ventana X11 / XWayland"]
 ```
@@ -32,7 +32,7 @@ flowchart LR
 
 En el protocolo X11, una solicitud `PutImage` tiene un límite máximo de longitud (`max-request-length`, típicamente 256 KB sin extensión BigRequests). Si una ventana se redimensiona a pantalla completa (por ejemplo `1920x1080`, que son ~8 MB por cuadro), un `PutImage` monolítico fallaría con error `BadLength`.
 
-En [`src/main.rs`](file:///home/ciro/mrtg-rust/src/main.rs), la función `present_buffer_chunked` divide automáticamente el framebuffer en franjas horizontales de hasta 64 KB, garantizando compatibilidad con cualquier resolución o redimensionamiento.
+En [`src/main.rs`](file:///home/ciro/pulse-net/src/main.rs), la función `present_buffer_chunked` divide automáticamente el framebuffer en franjas horizontales de hasta 64 KB, garantizando compatibilidad con cualquier resolución o redimensionamiento.
 
 ---
 
@@ -40,7 +40,8 @@ En [`src/main.rs`](file:///home/ciro/mrtg-rust/src/main.rs), la función `presen
 
 | Archivo | Responsabilidad |
 | :--- | :--- |
-| [`Cargo.toml`](file:///home/ciro/mrtg-rust/Cargo.toml) | Configuración de dependencias mínimas y perfil `release` con `lto = true`, `strip = true` y `panic = "abort"`. |
-| [`src/main.rs`](file:///home/ciro/mrtg-rust/src/main.rs) | Parseo de CLI, creación de ventana X11, bucle de eventos de bajo consumo (dormido el 99.9% del tiempo) y atajos de teclado. |
-| [`src/collector.rs`](file:///home/ciro/mrtg-rust/src/collector.rs) | Lectura sin subprocesos de `/proc/net/dev` (1 Hz) y consulta de velocidad negociada/Duplex (cada 3 s). |
-| [`src/renderer.rs`](file:///home/ciro/mrtg-rust/src/renderer.rs) | Motor de dibujo estilo MRTG (`growright`, grilla porcentual fija, área RX verde, línea TX azul, curva Half-Duplex y tabla `Máx/Prom/Actual`). |
+| [`Cargo.toml`](file:///home/ciro/pulse-net/Cargo.toml) | Configuración de dependencias mínimas, binarios `pulse-net` y `pnet`, y perfil `release` con `lto = true`, `strip = true` y `panic = "abort"`. |
+| [`src/main.rs`](file:///home/ciro/pulse-net/src/main.rs) | Parseo de CLI, detección multi-call (`pulse-net`, `pnet`, `*-minimal`), creación de ventana X11, bucle de eventos de bajo consumo y atajos de teclado. |
+| [`src/bin/pnet.rs`](file:///home/ciro/pulse-net/src/bin/pnet.rs) | Entrypoint directo para el alias de comando ultracorto `pnet`. |
+| [`src/collector.rs`](file:///home/ciro/pulse-net/src/collector.rs) | Lectura sin subprocesos de `/proc/net/dev` (1 Hz) y consulta de velocidad negociada/Duplex (cada 3 s). |
+| [`src/renderer.rs`](file:///home/ciro/pulse-net/src/renderer.rs) | Motor de dibujo `PulseNetRenderer` (`growright`, grilla porcentual fija, área RX verde, línea TX azul, curva Half-Duplex y tabla `Máx/Prom/Actual`). |

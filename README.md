@@ -1,10 +1,23 @@
-# MRTG-Rust (`mrtg-rust`)
+# Pulse-Net (`pulse-net` / `pnet`) — Suite Pulse
 
-Monitor gráfico nativo ultraliviano para Linux escrito en **Rust**, inspirado en el clásico **MRTG (Multi Router Traffic Grapher)** de Tobi Oetiker, diseñado para mostrar el tráfico **RX / TX** de cada interfaz de red con **escala fija (`Unscaled`) donde el 100% equivale a la capacidad negociada del vínculo o al ancho de banda contratado al ISP**, contemplando enlaces **Half-Duplex (Wi-Fi 802.11 CSMA/CA)** y **Full-Duplex (Ethernet)**.
+Monitor gráfico nativo ultraliviano para Linux escrito en **Rust**, parte integral de la **Suite Pulse** (en homenaje al clásico *Pulse* de BeOS y OS/2 Warp, sumado a la ingeniería de Solaris, IRIX, NeXTSTEP y Windows NT; con estética visual clásica inspirada en **MRTG** de Tobi Oetiker).
+
+`pulse-net` está diseñado para monitorear el tráfico **RX / TX** de cada interfaz de red con **escala fija (`Unscaled`) donde el 100% equivale a la capacidad negociada del vínculo o al ancho de banda contratado al ISP**, contemplando enlaces **Half-Duplex (Wi-Fi 802.11 CSMA/CA)** y **Full-Duplex (Ethernet)**.
 
 El proyecto está unificado en una única rama de desarrollo principal (**`main`**) con soporte **multi-call y flag `--minimal`**:
-* **Modo Completo (`mrtg-rust`):** Incluye todos los chiches visuales e interactivos inspirados en **Solaris, NeXTSTEP/macOS, OS/2 Warp, BeOS, IRIX, BSD/X11 y Windows NT-11**.
-* **Modo Minimalista (`mrtg-rust --minimal` o invocando el symlink `mrtg-minimal`):** Desactiva LEDs, picos y cajones, brindando una experiencia limpia, sobria y purista del MRTG clásico original.
+* **Modo Completo (`pulse-net` o `pnet`):** Incluye todos los chiches visuales e interactivos inspirados en **Solaris, NeXTSTEP/macOS, OS/2 Warp, BeOS, IRIX, BSD/X11 y Windows NT-11**.
+* **Modo Minimalista (`pulse-net --minimal`, `pnet --minimal` o invocando los alias `pulse-net-minimal`, `pnet-min`, `mrtg-minimal`):** Desactiva LEDs, picos y cajones, brindando una experiencia limpia, sobria y purista del monitor clásico original.
+
+---
+
+## Familia Suite Pulse
+
+| Aplicación | Alias CLI | Métrica Supervisada |
+| :--- | :---: | :--- |
+| **`pulse-net`** | **`pnet`** | **Tráfico de interfaces de red (TX / RX / Goodput / Half & Full Duplex)** |
+| [`pulse-cpu`](file:///home/ciro/.local/bin/pulse-cpu) | `pcpu` | Carga de CPU multi-core, frecuencia dinámica y temperatura del die |
+| [`pulse-ram`](file:///home/ciro/.local/bin/pulse-ram) | `pram` | Memoria RAM física, buffers, cache de disco y espacio Swap |
+| [`pulse-temp`](file:///home/ciro/.local/bin/pulse-temp) | `ptemp` | Sensores térmicos por núcleo, paquete y GPUs |
 
 ---
 
@@ -41,7 +54,7 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
 | Acción / Tecla | Función |
 | :---: | :--- |
 | **`Espacio`** | **Pausar / Descongelar el gráfico (*Time-Freeze*)** para explorar con el cursor de mira y tooltip |
-| **`O`** | Alternar estilo de gráfico: **Clásico MRTG** $\leftrightarrow$ **Simétrico Opuesto (`wmnet`)** |
+| **`O`** | Alternar estilo de gráfico: **Clásico Pulse** $\leftrightarrow$ **Simétrico Opuesto (`wmnet`)** |
 | **`L`** | Alternar tipo de escala del eje Y: **Lineal** $\leftrightarrow$ **Logarítmica ($\log_{10}$)** |
 | **`M` / `D`** | Alternar modo **Mini-Desklet compacto** flotante (*Always-on-Top*) |
 | **`P`** | Mostrar u ocultar el **cajón de procesos y sockets top** (`ss -tupn`) |
@@ -51,7 +64,7 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
 | **Clic Derecho en Eje Y** | Ciclar rápidamente al siguiente preset de escala |
 | **`U`** | Ciclar modos de escala del eje Y |
 | **`H`** | Mostrar u ocultar la curva de ocupación total Half-Duplex ($\text{RX} + \text{TX}$) |
-| **`T`** | Alternar tema: **Oscuro Moderno** $\leftrightarrow$ **Clásico MRTG Claro** |
+| **`T`** | Alternar tema: **Oscuro Moderno** $\leftrightarrow$ **Clásico Claro** |
 | **`A`** | Mostrar todas las interfaces activas apiladas |
 | **`I`** | Incluir u ocultar interfaces desconectadas (`DOWN`) |
 | **`1` / `2` / `3` / `4`** | Ver únicamente la interfaz `#1` (`wlp3s0`), `#2`, `#3` o `#4` |
@@ -63,20 +76,25 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
 
 ```bash
 # Ejecutar en modo completo (con todos los chiches)
-mrtg-rust
+pulse-net
+# o con el alias corto:
+pnet
 
-# Ejecutar en modo minimalista puro (sin chiches, estilo MRTG clásico)
-mrtg-rust --minimal
+# Ejecutar en modo minimalista puro (sin chiches, estilo clásico)
+pulse-net --minimal
+pnet --minimal
 
 # O directamente mediante el symlink multi-call incorporado:
-mrtg-minimal
+pnet-min
+# o:
+pulse-net-minimal
 
 # Iniciar en modo Mini-Desklet flotante
-mrtg-rust --mini wlp3s0
+pnet --mini wlp3s0
 
 # Iniciar con gráfico simétrico opuesto y escala logarítmica
-mrtg-rust --opuesto --log wlp3s0
+pnet --opuesto --log wlp3s0
 
 # Iniciar con el cajón de procesos abierto y escala fija ISP a 300 Mbps
-mrtg-rust --isp 300 --proc wlp3s0
+pnet --isp 300 --proc wlp3s0
 ```

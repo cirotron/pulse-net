@@ -63,7 +63,7 @@ impl DuplexMode {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ScaleMode {
-    /// Escala fija MRTG Unscaled: 100% = Capacidad PHY negociada en la interfaz
+    /// Escala fija Unscaled: 100% = Capacidad PHY negociada en la interfaz
     UnscaledPhy100,
     /// Escala fija Goodput: 100% = 65% del PHY en Wi-Fi (techo real CSMA/CA), 100% en Ethernet
     UnscaledGoodput65,

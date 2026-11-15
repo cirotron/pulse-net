@@ -1,12 +1,12 @@
 # Modelo de Red: Escala Fija (`Unscaled`) y Half-Duplex vs. Full-Duplex
 
-Este documento detalla cómo `mrtg-rust` calcula el **100% de la escala fija** en función de la negociación física de cada interfaz y su modo de operación (**Half-Duplex** vs. **Full-Duplex**).
+Este documento detalla cómo **`pulse-net`** (`pnet`, de la Suite Pulse) calcula el **100% de la escala fija** en función de la negociación física de cada interfaz y su modo de operación (**Half-Duplex** vs. **Full-Duplex**).
 
 ---
 
-## 1. El Concepto de `MaxBytes` y `Unscaled` en MRTG
+## 1. El Concepto de `MaxBytes` y `Unscaled`
 
-En el MRTG clásico, cada interfaz define dos directivas clave:
+En los sistemas tradicionales de monitoreo como MRTG, cada interfaz define dos directivas clave:
 * `MaxBytes[iface]: N` — La capacidad máxima del vínculo expresada en Bytes por segundo ($\text{Bits/s} \div 8$).
 * `Unscaled[iface]: dwmy` — Desactiva el auto-escalado vertical para que el tope superior del gráfico (`100%`) represente siempre el `100%` de `MaxBytes`.
 
@@ -30,7 +30,7 @@ En Wi-Fi IEEE 802.11 (`802.11ac / Wi-Fi 5` o `802.11ax / Wi-Fi 6`), el medio fí
 * La radio opera en **Half-Duplex (TDD / CSMA/CA)**: cuando la placa transmite (`TX`), no puede recibir (`RX`) en el mismo canal, y viceversa.
 * Por lo tanto, el tiempo de aire (*airtime*) consumido es la **suma de ambas direcciones**:
   $$\text{Ocupación Total del Canal (\%)} = \frac{\text{RX}_{\text{bps}} + \text{TX}_{\text{bps}}}{\text{Capacidad}_{\text{bps}}} \times 100\%$$
-* Por eso `mrtg-rust` incluye en las interfaces Half-Duplex una tercera métrica y curva punteada amarilla (`Canal RX+TX`) que grafica la suma real de subida más bajada contra el 100% del vínculo.
+* Por eso `pulse-net` incluye en las interfaces Half-Duplex una tercera métrica y curva punteada amarilla (`Canal RX+TX`) que grafica la suma real de subida más bajada contra el 100% del vínculo.
 
 ---
 
@@ -38,15 +38,15 @@ En Wi-Fi IEEE 802.11 (`802.11ac / Wi-Fi 5` o `802.11ax / Wi-Fi 6`), el medio fí
 
 En Linux, `/sys/class/net/wlp3s0/speed` no existe para interfaces inalámbricas porque el bitrate físico (`PHY rate`) varía dinámicamente según la modulación (`MCS`), el ancho de canal (`20/40/80/160 MHz`), el intervalo de guarda (`GI`) y la cantidad de flujos espaciales MIMO (`NSS`).
 
-`mrtg-rust` consulta `/usr/sbin/iw dev wlp3s0 link` y extrae:
+`pulse-net` consulta `/usr/sbin/iw dev wlp3s0 link` y extrae:
 * `tx bitrate`: Refleja la negociación activa de tramas de datos (ej. `520.0 MBit/s VHT-MCS 6 80MHz VHT-NSS 2` o `390.0 MBit/s VHT-MCS 4 80MHz short GI VHT-NSS 2`).
 * `rx bitrate`: Cuando la interfaz no está recibiendo ráfagas A-MPDU de alta velocidad en ese instante, `nl80211` suele reportar el bitrate de la última trama de control/beacon recibida (que se transmite en `VHT-NSS 1` a menor velocidad). Por ello, la capacidad nominal del canal compartido se toma como $\max(\text{TX}_{\text{PHY}}, \text{RX}_{\text{PHY}})$.
 
 ---
 
-## 4. Los 3 Modos de Escala en `mrtg-rust` (Tecla `U`)
+## 4. Los 3 Modos de Escala en `pulse-net` (Tecla `U`)
 
-1. **`FIJA 100% PHY (MRTG Unscaled)` *(Por defecto)*:**
+1. **`FIJA 100% PHY (Unscaled)` *(Por defecto)*:**
    * $\text{Techo } 100\% = \text{Bitrate PHY negociado}$ (ej. `520 Mbps` o `390 Mbps` en `wlp3s0`).
 2. **`FIJA 100% Goodput CSMA/CA (65% PHY)`:**
    * En 802.11, debido a los espacios inter-trama (`SIFS`/`DIFS`), preámbulos físicos, contención de canal y tramas `ACK` de capa MAC, el rendimiento útil máximo (*goodput* TCP/IP) ronda el **$65\%$ del bitrate PHY bruto** (por ejemplo, $\approx 338\text{ Mbps}$ sobre un PHY de $520\text{ Mbps}$).

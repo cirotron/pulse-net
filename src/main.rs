@@ -28,10 +28,11 @@ enum FilterMode {
 
 fn print_help() {
     println!(
-        "mrtg-rust (Edición Candy) — Monitor ultraliviano de red con todos los chiches visuales
+        "pulse-net (Suite Pulse) — Monitor ultraliviano de interfaces de red con escala fija
 
 USO:
-    mrtg-rust [OPCIONES] [INTERFAZ]
+    pulse-net [OPCIONES] [INTERFAZ]
+    pnet [OPCIONES] [INTERFAZ]
 
 ARGUMENTOS:
     [INTERFAZ]         Opcional: iniciar mostrando solo esta interfaz (ej. wlp3s0)
@@ -40,7 +41,7 @@ OPCIONES:
     --minimal          Iniciar en modo minimalista puro (sin LEDs, peak hold ni chiches)
     -a, --all          Mostrar todas las interfaces de red (incluyendo inactivas)
     -i, --isp <MBPS>   Iniciar con escala fija al ancho de banda ISP en Mbps (ej. --isp 300)
-    -c, --classic      Iniciar con el tema claro clásico de MRTG
+    -c, --classic      Iniciar con el tema claro clásico
     -g, --goodput      Iniciar con el 100% fijado al Goodput efectivo CSMA/CA (65% PHY)
     -z, --autoscale    Iniciar en modo Auto-Escala
     -o, --opuesto      Iniciar con gráfico simétrico opuesto (wmnet style)
@@ -58,13 +59,13 @@ INTERACCIÓN CON EL MOUSE:
 
 ATAJOS DE TECLADO EN LA VENTANA:
     Espacio            Pausar / Congelar el tiempo (Time-Freeze) y explorar el historial con el mouse
-    O                  Alternar estilo de gráfico: Clásico MRTG <-> Simétrico Opuesto (wmnet)
+    O                  Alternar estilo de gráfico: Clásico <-> Simétrico Opuesto (wmnet)
     L                  Alternar escala: Lineal <-> Logarítmica (log₁₀)
     M / D              Alternar modo Mini-Desklet flotante compacto (Always-on-top)
     P                  Mostrar / ocultar cajón de procesos y sockets top (ss -tupn)
     U                  Alternar modos de escala fija / ISP / auto-escala
     H                  Mostrar / ocultar curva de ocupación total Half-Duplex (RX + TX)
-    T                  Alternar tema: Oscuro <-> Clásico MRTG Claro
+    T                  Alternar tema: Oscuro Moderno <-> Claro Clásico
     A                  Mostrar todas las interfaces activas apiladas
     I                  Incluir / ocultar interfaces desconectadas (DOWN)
     1, 2, 3, 4         Ver únicamente la interfaz #1 (wlp3s0), #2, #3 o #4
@@ -122,7 +123,9 @@ fn resize_window_to_fit<C: Connection>(
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().skip(1).collect();
     let prog_name = env::args().next().unwrap_or_default();
-    let mut is_minimal_mode = prog_name.ends_with("mrtg-minimal");
+    let mut is_minimal_mode = prog_name.ends_with("minimal")
+        || prog_name.ends_with("pnet-min")
+        || prog_name.ends_with("mrtg-minimal");
     let mut filter_mode = FilterMode::AllActive;
     let mut scale_mode = ScaleMode::UnscaledPhy100;
     let mut scale_type = ScaleType::Linear;
@@ -229,7 +232,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &win_aux,
     )?;
 
-    let title = "MRTG-Rust (Candy) — Monitor de Tráfico TX/RX";
+    let title = "Pulse-Net — Suite Pulse (Tráfico TX/RX)";
     conn.change_property8(
         PropMode::REPLACE,
         win_id,

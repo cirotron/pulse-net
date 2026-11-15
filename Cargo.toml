@@ -1,9 +1,17 @@
 [package]
-name = "mrtg-rust"
+name = "pulse-net"
 version = "0.1.0"
 edition = "2021"
-description = "Monitor de tráfico de red ultraliviano estilo MRTG con escala fija al 100% del vínculo negociado (Half/Full Duplex)"
+description = "Monitor de interfaces de red ultraliviano de la Suite Pulse con escala fija al 100% del vínculo negociado (Half/Full Duplex)"
 authors = ["Ciro"]
+
+[[bin]]
+name = "pulse-net"
+path = "src/main.rs"
+
+[[bin]]
+name = "pnet"
+path = "src/bin/pnet.rs"
 
 [dependencies]
 tiny-skia = { version = "0.11.4", default-features = false, features = ["std", "simd"] }

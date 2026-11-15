@@ -87,21 +87,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
-name = "mrtg-rust"
-version = "0.1.0"
-dependencies = [
- "ab_glyph",
- "tiny-skia",
- "x11rb",
-]
-
-[[package]]
 name = "owned_ttf_parser"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
 dependencies = [
  "ttf-parser",
+]
+
+[[package]]
+name = "pulse-net"
+version = "0.1.0"
+dependencies = [
+ "ab_glyph",
+ "tiny-skia",
+ "x11rb",
 ]
 
 [[package]]
