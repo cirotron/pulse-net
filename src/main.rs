@@ -1,4 +1,5 @@
 mod collector;
+mod icon;
 mod renderer;
 
 use std::env;
@@ -239,6 +240,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         AtomEnum::WM_NAME,
         AtomEnum::STRING,
         title.as_bytes(),
+    )?;
+
+    // Set WM_CLASS so desktop environments match this window with the .desktop file
+    conn.change_property8(
+        PropMode::REPLACE,
+        win_id,
+        AtomEnum::WM_CLASS,
+        AtomEnum::STRING,
+        b"pulse-net\0pulse-net\0",
+    )?;
+
+    // Set _NET_WM_ICON for direct window manager / Alt-Tab icon rendering
+    let net_wm_icon = conn.intern_atom(false, b"_NET_WM_ICON")?.reply()?.atom;
+    conn.change_property32(
+        PropMode::REPLACE,
+        win_id,
+        net_wm_icon,
+        AtomEnum::CARDINAL,
+        crate::icon::ICON_DATA,
     )?;
 
     let wm_protocols = conn.intern_atom(false, b"WM_PROTOCOLS")?.reply()?.atom;
