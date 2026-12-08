@@ -1,12 +1,20 @@
+<p align="center">
+  <img src="assets/pulse-net.svg" alt="Pulse-Net" width="72" height="72" />
+</p>
+
 # Pulse-Net (`pulse-net` / `pnet`) — Suite Pulse
 
 Monitor gráfico nativo ultraliviano para Linux escrito en **Rust**, parte integral de la **Suite Pulse** (en homenaje al clásico *Pulse* de BeOS y OS/2 Warp, sumado a la ingeniería de Solaris, IRIX, NeXTSTEP y Windows NT; con estética visual clásica inspirada en **MRTG** de Tobi Oetiker).
 
 `pulse-net` está diseñado para monitorear el tráfico **RX / TX** de cada interfaz de red con **escala fija (`Unscaled`) donde el 100% equivale a la capacidad negociada del vínculo o al ancho de banda contratado al ISP**, contemplando enlaces **Half-Duplex (Wi-Fi 802.11 CSMA/CA)** y **Full-Duplex (Ethernet)**.
 
+Gracias a su pipeline 2D puro en CPU (`tiny-skia` + `ab_glyph` + `x11rb`, sin dependencias de Vulkan ni OpenGL), opera con una huella aproximada de **8–12 MB de RAM RSS** y **< 0.05% de CPU** (ver [comparativa completa](docs/BENCHMARKS_AND_COMPARISON.md)).
+
 El proyecto está unificado en una única rama de desarrollo principal (**`main`**) con soporte **multi-call y flag `--minimal`**:
 * **Modo Completo (`pulse-net` o `pnet`):** Incluye todos los chiches visuales e interactivos inspirados en **Solaris, NeXTSTEP/macOS, OS/2 Warp, BeOS, IRIX, BSD/X11 y Windows NT-11**.
-* **Modo Minimalista (`pulse-net --minimal`, `pnet --minimal` o invocando los alias `pulse-net-minimal`, `pnet-min`, `mrtg-minimal`):** Desactiva LEDs, picos y cajones, brindando una experiencia limpia, sobria y purista del monitor clásico original.
+* **Modo Minimalista (`pulse-net --minimal`, `pnet --minimal` o invocando `pulse-net-minimal` / `pnet-min`):** Desactiva LEDs, picos y cajones, brindando una experiencia limpia, sobria y purista del monitor clásico original.
+
+> **Compatibilidad retroactiva:** Los alias legados `mrtg-rust` y `mrtg-minimal` siguen siendo reconocidos mediante symlinks multi-call.
 
 ---
 
@@ -15,37 +23,43 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
 | Aplicación | Alias CLI | Métrica Supervisada |
 | :--- | :---: | :--- |
 | **`pulse-net`** | **`pnet`** | **Tráfico de interfaces de red (TX / RX / Goodput / Half & Full Duplex)** |
-| [`pulse-cpu`](file:///home/ciro/.local/bin/pulse-cpu) | `pcpu` | Carga de CPU multi-core, frecuencia dinámica y temperatura del die |
-| [`pulse-ram`](file:///home/ciro/.local/bin/pulse-ram) | `pram` | Memoria RAM física, buffers, cache de disco y espacio Swap |
-| [`pulse-temp`](file:///home/ciro/.local/bin/pulse-temp) | `ptemp` | Sensores térmicos por núcleo, paquete y GPUs |
+| `pulse-cpu` | `pcpu` | Carga de CPU multi-core, frecuencia dinámica y temperatura del die |
+| `pulse-ram` | `pram` | Memoria RAM física, buffers, cache de disco y espacio Swap |
+| `pulse-temp` | `ptemp` | Sensores térmicos por núcleo, paquete y GPUs |
 
 ---
 
 ## Características de la Aplicación
 
-1. **Gráfico Simétrico Opuesto (`wmnet` X11 style — Tecla `O`):**
+1. **Escala Fija (`Unscaled`) y Selector Interactivo de Ancho de Banda (Eje Y):**
+   - El techo del 100% refleja siempre la capacidad real del enlace (PHY negociado o Goodput efectivo al 65% en Wi-Fi) o el ancho contratado al ISP. Al hacer clic en el eje Y se despliega un selector con presets (50 a 1000 Mbps) y **entrada manual de Mbps por teclado** confirmada con `Enter`.
+
+2. **Aislamiento de Interfaz por Doble Clic:**
+   - Hacer doble clic sobre cualquier gráfico oculta el resto y redimensiona automáticamente la ventana al alto exacto de esa tarjeta (sin estirar el gráfico). Un segundo doble clic restaura todas las interfaces activas.
+
+3. **Gráfico Simétrico Opuesto (`wmnet` X11 style — Tecla `O`):**
    - En lugar de superponer RX y TX sobre el mismo suelo, RX (bajada) crece desde el techo de la ventana hacia abajo, y TX (subida) crece desde el suelo hacia arriba. Ambos se encuentran en el centro sin solaparse, permitiendo una lectura instantánea de asimetría o saturación.
 
-2. **LEDs de Tráfico Parpadeantes (Windows 95/98 / OS/2 `Pulse`):**
+4. **LEDs de Tráfico Parpadeantes (Windows 95/98 / OS/2 `Pulse`):**
    - Indicadores luminosos en la cabecera de cada tarjeta (`● RX` verde y `● TX` azul) con halo de brillo dinámico que titilan y cambian de intensidad según la tasa de paquetes y bytes del último segundo.
 
-3. **Línea de Retención de Pico (*Peak Hold Line* de IRIX `pmchart`):**
+5. **Línea de Retención de Pico (*Peak Hold Line* de IRIX `pmchart`):**
    - Marcadores de retención que memorizan el nivel máximo alcanzado durante 3 segundos antes de descender suavemente, haciendo visibles ráfagas rápidas de tráfico.
 
-4. **Alerta Visual de Saturación / Contención Wi-Fi (Solaris `nicstat` / IRIX):**
+6. **Alerta Visual de Saturación / Contención Wi-Fi (Solaris `nicstat` / IRIX):**
    - Detección automática cuando el tráfico supera el umbral crítico (>65% en Wi-Fi CSMA/CA o >90% en Ethernet). La tarjeta resalta con borde y badge ámbar/rojo de advertencia de contención en el medio físico.
 
-5. **Modo "Mini-Desklet" Flotante (NeXTSTEP AppIcon / BeOS Replicant — Tecla `M` o `D`):**
-   - La ventana se colapsa a una pequeña baldosa de 270x125 px, fija el estado *Always-on-Top* (`_NET_WM_STATE_ABOVE`) y presenta un sparkline de alta densidad con métricas instantáneas y LEDs, ideal para anclar en una esquina del monitor.
+7. **Modo "Mini-Desklet" Flotante (NeXTSTEP AppIcon / BeOS Replicant — Tecla `M` o `D`):**
+   - La ventana se colapsa a una pequeña baldosa de 270×125 px, fija el estado *Always-on-Top* (`_NET_WM_STATE_ABOVE`) y presenta un sparkline de alta densidad con métricas instantáneas y LEDs, ideal para anclar en una esquina del monitor.
 
-6. **Pausa y Exploración de Historial (*Time-Freeze & Crosshair* de IRIX PCP — Tecla `Espacio`):**
+8. **Pausa y Exploración de Historial (*Time-Freeze & Crosshair* de IRIX PCP — Tecla `Espacio`):**
    - Pausa la animación gráfica. Al mover el mouse sobre el área de trazado, se despliega una línea vertical de mira (*crosshair*) con un tooltip que muestra la hora relativa (`-1m 24s`), la velocidad exacta en bits/s y el porcentaje de ocupación en ese segundo.
 
-7. **Escala Logarítmica Opcional (BSD `bmon` / `systat` — Tecla `L`):**
+9. **Escala Logarítmica Opcional (BSD `bmon` / `systat` — Tecla `L`):**
    - Mapeo matemático $\log_{10}$ con marcas de red en 1 Kbps, 10 Kbps, 100 Kbps, 1 Mbps, 10 Mbps, 100 Mbps y 1 Gbps, permitiendo visualizar simultáneamente micro-tráfico (SSH, DNS, pings) junto a descargas masivas de 500 Mbps.
 
-8. **Cajón de Procesos y Conexiones Top (Windows Resource Monitor `resmon` — Tecla `P`):**
-   - Panel inferior desplegable que consulta las conexiones activas (`ss -tupn`) y lista los ejecutables, PIDs, puertos locales y destinos remotos que están transfiriendo datos en esa interfaz.
+10. **Cajón de Procesos y Conexiones Top (Windows Resource Monitor `resmon` — Tecla `P`):**
+    - Panel inferior desplegable que consulta las conexiones activas (`ss -tupn`) y lista los ejecutables, PIDs, puertos locales y destinos remotos que están transfiriendo datos en esa interfaz.
 
 ---
 
@@ -59,7 +73,7 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
 | **`M` / `D`** | Alternar modo **Mini-Desklet compacto** flotante (*Always-on-Top*) |
 | **`P`** | Mostrar u ocultar el **cajón de procesos y sockets top** (`ss -tupn`) |
 | **Doble Clic en un Gráfico** | Aislar **únicamente ese gráfico** achicando la ventana (o restaurar todas las interfaces) |
-| **Clic Izquierdo en Eje Y** | Abrir el selector interactivo de escala del 100% |
+| **Clic Izquierdo en Eje Y** | Abrir el selector interactivo de escala del 100% (admite escritura manual de Mbps + `Enter`) |
 | **Rueda del Mouse en Eje Y** | Subir / bajar instantáneamente entre escalas predefinidas |
 | **Clic Derecho en Eje Y** | Ciclar rápidamente al siguiente preset de escala |
 | **`U`** | Ciclar modos de escala del eje Y |
@@ -67,12 +81,34 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
 | **`T`** | Alternar tema: **Oscuro Moderno** $\leftrightarrow$ **Clásico Claro** |
 | **`A`** | Mostrar todas las interfaces activas apiladas |
 | **`I`** | Incluir u ocultar interfaces desconectadas (`DOWN`) |
-| **`1` / `2` / `3` / `4`** | Ver únicamente la interfaz `#1` (`wlp3s0`), `#2`, `#3` o `#4` |
+| **`1` / `2` / `3` / `4`** | Ver únicamente la interfaz `#1` (ej. `wlp3s0`), `#2`, `#3` o `#4` |
 | **`Q` / `Esc`** | Cerrar el menú de escala si está abierto, o salir de la aplicación |
 
 ---
 
 ## Uso desde la Terminal
+
+```text
+pulse-net [OPCIONES] [INTERFAZ]
+pnet [OPCIONES] [INTERFAZ]
+```
+
+| Opción / Argumento | Descripción |
+| :--- | :--- |
+| `[INTERFAZ]` | Opcional: iniciar mostrando únicamente esa interfaz (ej. `wlp3s0`, `enp0s31f6`) |
+| `--minimal` | Iniciar en modo minimalista puro (sin LEDs, peak hold ni cajones) |
+| `-a`, `--all` | Mostrar todas las interfaces de red (incluyendo inactivas `DOWN`) |
+| `-i`, `--isp <MBPS>` | Fijar el 100% de la escala al ancho de banda ISP en Mbps (ej. `--isp 300`) |
+| `-c`, `--classic`, `--light` | Iniciar con el tema claro clásico |
+| `-g`, `--goodput` | Fijar el 100% al Goodput efectivo CSMA/CA (65% PHY en Wi-Fi) |
+| `-z`, `--autoscale` | Iniciar en modo Auto-Escala dinámica |
+| `-o`, `--opuesto`, `--wmnet` | Iniciar con gráfico simétrico opuesto |
+| `-l`, `--log` | Iniciar con escala logarítmica ($\log_{10}$) |
+| `-m`, `--mini`, `--desklet` | Iniciar en modo Mini-Desklet compacto flotante |
+| `-p`, `--proc` | Iniciar con el cajón de procesos y sockets top abierto |
+| `-h`, `--help` | Mostrar la ayuda completa en terminal |
+
+### Ejemplos
 
 ```bash
 # Ejecutar en modo completo (con todos los chiches)
@@ -81,15 +117,12 @@ pulse-net
 pnet
 
 # Ejecutar en modo minimalista puro (sin chiches, estilo clásico)
-pulse-net --minimal
 pnet --minimal
-
-# O directamente mediante el symlink multi-call incorporado:
+# o directamente mediante los symlinks multi-call:
 pnet-min
-# o:
 pulse-net-minimal
 
-# Iniciar en modo Mini-Desklet flotante
+# Iniciar en modo Mini-Desklet flotante sobre una interfaz específica
 pnet --mini wlp3s0
 
 # Iniciar con gráfico simétrico opuesto y escala logarítmica
@@ -97,13 +130,46 @@ pnet --opuesto --log wlp3s0
 
 # Iniciar con el cajón de procesos abierto y escala fija ISP a 300 Mbps
 pnet --isp 300 --proc wlp3s0
+
+# Iniciar en tema claro mostrando también interfaces inactivas
+pnet --classic --all
 ```
+
+---
+
+## Requisitos, Compilación e Integración de Escritorio
+
+### Requisitos
+* **Sistema:** Linux con servidor X11 o XWayland.
+* **Opcionales en tiempo de ejecución:**
+  * `iw` (para consultar el bitrate PHY negociado en interfaces Wi-Fi vía `nl80211`).
+  * `ss` del paquete `iproute2` (para el cajón de procesos y sockets top con la tecla `P`).
+
+### Compilación e Instalación
+```bash
+cargo build --release
+```
+
+Esto genera dos binarios nativos optimizados (`lto`, `strip`, `panic = "abort"`, ~970 KB cada uno) en `target/release/`:
+* `target/release/pulse-net`
+* `target/release/pnet`
+
+Para instalarlos en `~/.local/bin/` junto con los alias minimalistas:
+```bash
+cp target/release/pulse-net target/release/pnet ~/.local/bin/
+ln -sf ~/.local/bin/pulse-net ~/.local/bin/pulse-net-minimal
+ln -sf ~/.local/bin/pulse-net ~/.local/bin/pnet-min
+```
+
+### Íconos e Integración de Escritorio
+* **Activos oficiales:** Ícono vectorial en [`assets/pulse-net.svg`](assets/pulse-net.svg) y versión raster 128×128 en [`assets/pulse-net.png`](assets/pulse-net.png), instalados en el tema de usuario `~/.local/share/icons/hicolor/` (`scalable`, `16x16`, `32x32`, `48x48`, `64x64`, `128x128`).
+* **Integración nativa X11:** El binario embebe los píxeles ARGB32 (32×32 y 48×48) en [`src/icon.rs`](src/icon.rs) y declara `_NET_WM_ICON` y `WM_CLASS=pulse-net`, garantizando que GNOME Shell, el Dock y Alt-Tab muestren el ícono nativo y lo emparejen con `~/.local/share/applications/pulse-net.desktop` incluso cuando se lanza desde terminal.
 
 ---
 
 ## Documentación Técnica Adicional
 
-* [`docs/MULTI_OS_NETWORK_MONITORS.md`](file:///home/ciro/pulse-net/docs/MULTI_OS_NETWORK_MONITORS.md): **Monitores Gráficos de Red en Sistemas Operativos Clásicos y Modernos** (Solaris `kstat`/`nicstat`, BSD `wmnet`/`bmon`, NeXTSTEP/macOS AppIcons, OS/2 Warp `PULSE.EXE`, BeOS Replicants, SGI IRIX `pmchart`, Windows NT a 11 y las 12 ideas de ingeniería de `pulse-net`).
-* [`docs/ARCHITECTURE.md`](file:///home/ciro/pulse-net/docs/ARCHITECTURE.md): Arquitectura interna del pipeline 2D puro en CPU (`tiny-skia` + `x11rb`) y transferencia franjeada X11.
-* [`docs/NETWORK_MODEL.md`](file:///home/ciro/pulse-net/docs/NETWORK_MODEL.md): Modelo físico de red: Escala fija (`Unscaled`), Full-Duplex vs. Half-Duplex CSMA/CA y telemetría `nl80211`.
-* [`docs/BENCHMARKS_AND_COMPARISON.md`](file:///home/ciro/pulse-net/docs/BENCHMARKS_AND_COMPARISON.md): Comparativa de consumo de memoria RAM y CPU frente a Sniffnet, Netdata, Grafana y scripts Python.
+* [`docs/MULTI_OS_NETWORK_MONITORS.md`](docs/MULTI_OS_NETWORK_MONITORS.md): **Monitores Gráficos de Red en Sistemas Operativos Clásicos y Modernos** (Solaris `kstat`/`nicstat`, BSD `wmnet`/`bmon`, NeXTSTEP/macOS AppIcons, OS/2 Warp `PULSE.EXE`, BeOS Replicants, SGI IRIX `pmchart`, Windows NT a 11 y las 12 ideas de ingeniería de `pulse-net`).
+* [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): Arquitectura interna del pipeline 2D puro en CPU (`tiny-skia` + `x11rb`) y transferencia franjeada X11.
+* [`docs/NETWORK_MODEL.md`](docs/NETWORK_MODEL.md): Modelo físico de red: Escala fija (`Unscaled`), Full-Duplex vs. Half-Duplex CSMA/CA y telemetría `nl80211`.
+* [`docs/BENCHMARKS_AND_COMPARISON.md`](docs/BENCHMARKS_AND_COMPARISON.md): Comparativa de consumo de memoria RAM y CPU frente a Sniffnet, Netdata, Grafana y scripts Python.
