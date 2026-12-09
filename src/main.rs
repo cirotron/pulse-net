@@ -510,7 +510,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let sym = keymap.keysym(ev.detail);
 
                     if popup.is_open {
-                        if let Some(digit) = keysym_to_digit_or_dot(sym) {
+                        if let Some(digit) = keymap.digit_or_dot(ev.detail) {
                             if popup.custom_input.len() < 8 {
                                 popup.custom_input.push(digit);
                                 needs_redraw = true;
@@ -709,40 +709,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             }
                             needs_redraw = true;
                         }
-                        // 1..4 (fila superior o keypad)
-                        XK_1..=XK_4 | XK_KP_1..=XK_KP_4 => {
-                            let idx = if (XK_1..=XK_4).contains(&sym) {
-                                (sym - XK_1) as usize
-                            } else {
-                                (sym - XK_KP_1) as usize
-                            };
-                            filter_mode = FilterMode::SingleIndex(idx);
-                            let source_map = frozen_snapshot.as_ref().unwrap_or(&collector.interfaces);
-                            let vis_count = count_visible_interfaces(
-                                source_map,
-                                &filter_mode,
-                                show_inactive,
-                            );
-                            if is_mini_desklet {
-                                saved_normal_size.1 = ideal_window_height(
-                                    vis_count,
-                                    collector.show_top_processes,
+                        // 1..4 (fila superior en cualquier layout o keypad con/sin NumLock)
+                        _ => {
+                            if let Some(ch @ '1'..='4') = keymap.digit_or_dot(ev.detail) {
+                                let idx = (ch as u8 - b'1') as usize;
+                                filter_mode = FilterMode::SingleIndex(idx);
+                                let source_map = frozen_snapshot.as_ref().unwrap_or(&collector.interfaces);
+                                let vis_count = count_visible_interfaces(
+                                    source_map,
+                                    &filter_mode,
+                                    show_inactive,
                                 );
-                            } else {
-                                resize_window_to_fit(
-                                    &conn,
-                                    win_id,
-                                    cur_w,
-                                    &mut cur_h,
-                                    &mut renderer,
-                                    vis_count,
-                                    collector.show_top_processes,
-                                )?;
-                                saved_normal_size = (cur_w, cur_h);
+                                if is_mini_desklet {
+                                    saved_normal_size.1 = ideal_window_height(
+                                        vis_count,
+                                        collector.show_top_processes,
+                                    );
+                                } else {
+                                    resize_window_to_fit(
+                                        &conn,
+                                        win_id,
+                                        cur_w,
+                                        &mut cur_h,
+                                        &mut renderer,
+                                        vis_count,
+                                        collector.show_top_processes,
+                                    )?;
+                                    saved_normal_size = (cur_w, cur_h);
+                                }
+                                needs_redraw = true;
                             }
-                            needs_redraw = true;
                         }
-                        _ => {}
                     }
                 }
                 _ => {}
@@ -830,8 +827,6 @@ const XK_SPACE: u32 = 0x0020;
 const XK_COMMA: u32 = 0x002c;
 const XK_PERIOD: u32 = 0x002e;
 const XK_0: u32 = 0x0030;
-const XK_1: u32 = 0x0031;
-const XK_4: u32 = 0x0034;
 const XK_9: u32 = 0x0039;
 const XK_UPPER_A: u32 = 0x0041;
 const XK_UPPER_D: u32 = 0x0044;
@@ -861,8 +856,6 @@ const XK_ESCAPE: u32 = 0xff1b;
 const XK_KP_ENTER: u32 = 0xff8d;
 const XK_KP_DECIMAL: u32 = 0xffae;
 const XK_KP_0: u32 = 0xffb0;
-const XK_KP_1: u32 = 0xffb1;
-const XK_KP_4: u32 = 0xffb4;
 const XK_KP_9: u32 = 0xffb9;
 
 struct KeyboardMap {
@@ -890,6 +883,24 @@ impl KeyboardMap {
         }
         let idx = (keycode - self.min_keycode) as usize * self.keysyms_per_keycode;
         self.keysyms.get(idx).copied().unwrap_or(0)
+    }
+
+    /// Busca dígitos (0-9, KP_0-KP_9) o separador decimal en las dos primeras
+    /// posiciones del keycode para soportar NumLock (KP_End/KP_1) y layouts como AZERTY.
+    fn digit_or_dot(&self, keycode: u8) -> Option<char> {
+        if keycode < self.min_keycode || self.keysyms_per_keycode == 0 {
+            return None;
+        }
+        let base = (keycode - self.min_keycode) as usize * self.keysyms_per_keycode;
+        let cols = self.keysyms_per_keycode.min(2);
+        for col in 0..cols {
+            if let Some(&sym) = self.keysyms.get(base + col) {
+                if let Some(ch) = keysym_to_digit_or_dot(sym) {
+                    return Some(ch);
+                }
+            }
+        }
+        None
     }
 }
 

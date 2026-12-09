@@ -36,6 +36,8 @@ pub struct ProcessNetInfo {
     pub local: String,
     pub peer: String,
     pub state: String,
+    pub iface: Option<String>,
+    pub queue_bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,9 +202,14 @@ impl InterfaceData {
             DuplexMode::FullDuplex
         };
 
+        let oper = fs::read_to_string(format!("/sys/class/net/{}/operstate", name))
+            .unwrap_or_default();
+        let oper_trim = oper.trim();
+        let is_up = oper_trim == "up" || oper_trim == "unknown";
+
         Self {
             name,
-            is_up: true,
+            is_up,
             is_wifi,
             duplex,
             negotiated_bps: 100_000_000.0,
@@ -320,6 +327,7 @@ pub struct NetworkCollector {
     pub interfaces: BTreeMap<String, InterfaceData>,
     pub top_processes: Vec<ProcessNetInfo>,
     pub show_top_processes: bool,
+    ip_to_iface: BTreeMap<String, String>,
     last_sample_time: Instant,
     tick_counter: u64,
 }
@@ -330,6 +338,7 @@ impl NetworkCollector {
             interfaces: BTreeMap::new(),
             top_processes: Vec::new(),
             show_top_processes: false,
+            ip_to_iface: BTreeMap::new(),
             last_sample_time: Instant::now(),
             tick_counter: 0,
         };
@@ -342,6 +351,7 @@ impl NetworkCollector {
         let now = Instant::now();
         let dt = now.duration_since(self.last_sample_time).as_secs_f64();
         self.last_sample_time = now;
+        let mut inserted_new = false;
 
         if let Ok(content) = fs::read_to_string("/proc/net/dev") {
             let mut seen = BTreeSet::new();
@@ -377,7 +387,7 @@ impl NetworkCollector {
                         entry.rx_packets_delta = d_rx_pkt;
                         entry.tx_packets_delta = d_tx_pkt;
 
-                        // Retención de pico (Peak Hold) estilo IRIX pmchart
+                        // Retención de pico (Peak Hold)
                         if rx_bps >= entry.rx_peak_hold_bps {
                             entry.rx_peak_hold_bps = rx_bps;
                             entry.rx_peak_hold_timer = 3;
@@ -420,13 +430,14 @@ impl NetworkCollector {
                         iface.to_string(),
                         InterfaceData::new(iface.to_string(), rx_bytes, tx_bytes, rx_packets, tx_packets),
                     );
+                    inserted_new = true;
                 }
             }
             self.interfaces.retain(|name, _| seen.contains(name));
         }
 
         self.tick_counter += 1;
-        if self.tick_counter % 3 == 1 {
+        if inserted_new || self.tick_counter % 3 == 1 {
             self.refresh_link_negotiation();
         }
 
@@ -436,6 +447,9 @@ impl NetworkCollector {
     }
 
     pub fn refresh_top_processes(&mut self) {
+        if self.ip_to_iface.is_empty() {
+            self.refresh_ip_map();
+        }
         if let Ok(output) = Command::new("ss").args(["-tupn"]).output() {
             let text = String::from_utf8_lossy(&output.stdout);
             let mut list = Vec::new();
@@ -446,6 +460,8 @@ impl NetworkCollector {
                 }
                 let proto = parts[0].to_string();
                 let state = parts[1].to_string();
+                let recv_q = parts[2].parse::<u64>().unwrap_or(0);
+                let send_q = parts[3].parse::<u64>().unwrap_or(0);
                 let local = parts[4].to_string();
                 let peer = parts[5].to_string();
 
@@ -466,6 +482,8 @@ impl NetworkCollector {
                     }
                 }
 
+                let iface = resolve_local_iface(&local, &self.ip_to_iface);
+
                 list.push(ProcessNetInfo {
                     proto,
                     pid,
@@ -473,17 +491,49 @@ impl NetworkCollector {
                     local,
                     peer,
                     state,
+                    iface,
+                    queue_bytes: recv_q.saturating_add(send_q),
                 });
-
-                if list.len() >= 6 {
-                    break;
-                }
             }
+
+            // Ordenar: primero ESTAB, luego mayor cola activa (Recv-Q + Send-Q), luego con PID, luego alfabético
+            list.sort_by(|a, b| {
+                let a_estab = a.state == "ESTAB";
+                let b_estab = b.state == "ESTAB";
+                b_estab
+                    .cmp(&a_estab)
+                    .then_with(|| b.queue_bytes.cmp(&a.queue_bytes))
+                    .then_with(|| b.pid.is_some().cmp(&a.pid.is_some()))
+                    .then_with(|| a.comm.cmp(&b.comm))
+            });
+            list.truncate(32);
             self.top_processes = list;
         }
     }
 
+    fn refresh_ip_map(&mut self) {
+        let mut map = BTreeMap::new();
+        if let Ok(output) = Command::new("ip").args(["-o", "addr", "show"]).output() {
+            if output.status.success() {
+                let text = String::from_utf8_lossy(&output.stdout);
+                for line in text.lines() {
+                    let parts: Vec<&str> = line.split_whitespace().collect();
+                    // Formato: "2: wlp3s0    inet 192.168.1.10/24 ..."
+                    if parts.len() >= 4 && (parts[2] == "inet" || parts[2] == "inet6") {
+                        let iface = parts[1].to_string();
+                        let ip = parts[3].split('/').next().unwrap_or("").to_string();
+                        if !ip.is_empty() {
+                            map.insert(ip, iface);
+                        }
+                    }
+                }
+            }
+        }
+        self.ip_to_iface = map;
+    }
+
     pub fn refresh_link_negotiation(&mut self) {
+        self.refresh_ip_map();
         let mut primary_phy_bps: Option<f64> = None;
 
         for iface in self.interfaces.values_mut() {
@@ -610,6 +660,23 @@ fn run_iw_link(iface_name: &str) -> Option<String> {
         }
     }
     None
+}
+
+fn resolve_local_iface(local: &str, ip_to_iface: &BTreeMap<String, String>) -> Option<String> {
+    // Quitar el puerto final (ej. "192.168.1.10:54321" o "[fe80::1%wlp3s0]:1234")
+    let host = local.rsplit_once(':').map(|(h, _)| h).unwrap_or(local);
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+
+    if let Some((ip_part, iface_part)) = host.split_once('%') {
+        if !iface_part.is_empty() {
+            return Some(iface_part.to_string());
+        }
+        let clean = ip_part.strip_prefix("::ffff:").unwrap_or(ip_part);
+        return ip_to_iface.get(clean).cloned();
+    }
+
+    let clean = host.strip_prefix("::ffff:").unwrap_or(host);
+    ip_to_iface.get(clean).cloned()
 }
 
 pub fn format_bps(bps: f64) -> String {

@@ -419,7 +419,20 @@ impl PulseNetRenderer {
 
         if !is_minimal && show_top_processes {
             let drawer_y = h - PROCESS_DRAWER_HEIGHT - 2.0;
-            self.render_processes_drawer(top_processes, CARD_PAD, drawer_y, w - CARD_PAD * 2.0, PROCESS_DRAWER_HEIGHT, &pal);
+            let filter_iface = if interfaces.len() == 1 {
+                Some(interfaces[0].name.as_str())
+            } else {
+                None
+            };
+            self.render_processes_drawer(
+                top_processes,
+                filter_iface,
+                CARD_PAD,
+                drawer_y,
+                w - CARD_PAD * 2.0,
+                PROCESS_DRAWER_HEIGHT,
+                &pal,
+            );
         }
 
         if popup.is_open {
@@ -576,9 +589,11 @@ impl PulseNetRenderer {
 
         self.fill_rect(plot_left, plot_top, plot_w, plot_h, pal.plot_bg);
 
-        // Líneas de escala horizontales (Lineal vs Logarítmica)
-        match scale_type {
-            ScaleType::Linear => {
+        // Líneas de escala horizontales (Lineal vs Logarítmica, adaptadas a Clásico vs Opuesto wmnet)
+        let half_h = plot_h * 0.5;
+        let mid_y = plot_top + half_h;
+        match (style, scale_type) {
+            (GraphStyle::ClassicMrtg, ScaleType::Linear) => {
                 for pct in [0u32, 25, 50, 75, 100] {
                     let py = plot_top + plot_h * (1.0 - (pct as f32) / 100.0);
                     let is_ceil = pct == 100;
@@ -593,7 +608,25 @@ impl PulseNetRenderer {
                     self.draw_text(&lbl, yaxis_rect.x + 5.0, py - 6.0, 11.5, txt_col);
                 }
             }
-            ScaleType::Logarithmic => {
+            (GraphStyle::OpposingWmnet, ScaleType::Linear) => {
+                // Mitad superior: RX cae desde plot_top (0%) hasta mid_y (100%)
+                // Mitad inferior: TX sube desde plot_bottom (0%) hasta mid_y (100%)
+                let marks: [(f32, String, (u8, u8, u8), bool); 5] = [
+                    (plot_top, "RX   0%".to_string(), pal.rx_text, false),
+                    (plot_top + half_h * 0.5, format!("50% {:>7}", short_bps(ceil_bps * 0.5)), pal.text_primary, false),
+                    (mid_y, format!("100% {:>6}", short_bps(ceil_bps)), (239, 68, 68), true),
+                    (mid_y + half_h * 0.5, format!("50% {:>7}", short_bps(ceil_bps * 0.5)), pal.text_primary, false),
+                    (plot_bottom, "TX   0%".to_string(), pal.tx_text, false),
+                ];
+                for (py, lbl, txt_col, is_mid) in marks {
+                    let color = if is_mid { pal.ceil_line } else { pal.grid_line };
+                    let width = if is_mid { 1.5 } else { 1.0 };
+                    let dashed = !is_mid && (py - plot_top).abs() > 0.5 && (py - plot_bottom).abs() > 0.5;
+                    self.stroke_line(plot_left, py, plot_right, py, color, width, dashed);
+                    self.draw_text(&lbl, yaxis_rect.x + 5.0, py - 6.0, 11.0, txt_col);
+                }
+            }
+            (GraphStyle::ClassicMrtg, ScaleType::Logarithmic) => {
                 let log_marks = [1_000.0, 10_000.0, 100_000.0, 1_000_000.0, 10_000_000.0, 100_000_000.0, 1_000_000_000.0];
                 for &mark in &log_marks {
                     if mark > ceil_bps * 1.05 {
@@ -609,6 +642,25 @@ impl PulseNetRenderer {
                 self.stroke_line(plot_left, plot_top, plot_right, plot_top, pal.ceil_line, 1.5, false);
                 let lbl = format!("100% {:>7}", short_bps(ceil_bps));
                 self.draw_text(&lbl, yaxis_rect.x + 5.0, plot_top - 5.0, 11.0, (239, 68, 68));
+            }
+            (GraphStyle::OpposingWmnet, ScaleType::Logarithmic) => {
+                let log_marks = [10_000.0, 1_000_000.0, 100_000_000.0];
+                for &mark in &log_marks {
+                    if mark > ceil_bps * 0.95 {
+                        continue;
+                    }
+                    let ratio = calc_log_ratio(mark, ceil_bps);
+                    let py_rx = plot_top + ratio * half_h;
+                    let py_tx = plot_bottom - ratio * half_h;
+                    self.stroke_line(plot_left, py_rx, plot_right, py_rx, pal.grid_line, 1.0, true);
+                    self.stroke_line(plot_left, py_tx, plot_right, py_tx, pal.grid_line, 1.0, true);
+                    let lbl = format!("log {:>7}", short_bps(mark));
+                    self.draw_text(&lbl, yaxis_rect.x + 5.0, py_rx - 5.0, 10.0, pal.rx_text);
+                    self.draw_text(&lbl, yaxis_rect.x + 5.0, py_tx - 5.0, 10.0, pal.tx_text);
+                }
+                self.stroke_line(plot_left, mid_y, plot_right, mid_y, pal.ceil_line, 1.5, false);
+                let lbl = format!("100% {:>6}", short_bps(ceil_bps));
+                self.draw_text(&lbl, yaxis_rect.x + 5.0, mid_y - 5.0, 10.5, (239, 68, 68));
             }
         }
 
@@ -657,10 +709,10 @@ impl PulseNetRenderer {
                         hd_pts.push((px, plot_top + plot_h * (1.0 - hd_ratio)));
                     }
                     GraphStyle::OpposingWmnet => {
-                        // RX cae desde el techo hacia abajo
-                        rx_pts.push((px, plot_top + rx_ratio * plot_h));
-                        // TX sube desde el suelo hacia arriba
-                        tx_pts.push((px, plot_bottom - tx_ratio * plot_h));
+                        // RX cae desde el techo hacia el centro (mitad superior, sin superponerse con TX)
+                        rx_pts.push((px, plot_top + rx_ratio * half_h));
+                        // TX sube desde el suelo hacia el centro (mitad inferior)
+                        tx_pts.push((px, plot_bottom - tx_ratio * half_h));
                     }
                 }
             }
@@ -685,7 +737,7 @@ impl PulseNetRenderer {
                 }
             }
 
-            // Marcadores de retención de pico (Peak Hold Lines - IRIX pmchart style)
+            // Marcadores de retención de pico (Peak Hold Lines)
             if !is_minimal && iface.rx_peak_hold_bps > 1000.0 {
                 let rx_peak_ratio = match scale_type {
                     ScaleType::Linear => (iface.rx_peak_hold_bps / ceil_bps).clamp(0.0, 1.0) as f32,
@@ -693,7 +745,7 @@ impl PulseNetRenderer {
                 };
                 let py_rx_peak = match style {
                     GraphStyle::ClassicMrtg => plot_top + plot_h * (1.0 - rx_peak_ratio),
-                    GraphStyle::OpposingWmnet => plot_top + rx_peak_ratio * plot_h,
+                    GraphStyle::OpposingWmnet => plot_top + rx_peak_ratio * half_h,
                 };
                 self.stroke_line(plot_right - 70.0, py_rx_peak, plot_right, py_rx_peak, pal.rx_stroke, 2.0, false);
                 self.draw_text(&format!("▲ Peak {}", short_bps(iface.rx_peak_hold_bps)), plot_right - 68.0, py_rx_peak - 9.0, 9.5, pal.rx_text);
@@ -706,7 +758,7 @@ impl PulseNetRenderer {
                 };
                 let py_tx_peak = match style {
                     GraphStyle::ClassicMrtg => plot_top + plot_h * (1.0 - tx_peak_ratio),
-                    GraphStyle::OpposingWmnet => plot_bottom - tx_peak_ratio * plot_h,
+                    GraphStyle::OpposingWmnet => plot_bottom - tx_peak_ratio * half_h,
                 };
                 self.stroke_line(plot_right - 145.0, py_tx_peak, plot_right - 75.0, py_tx_peak, pal.tx_stroke, 2.0, false);
                 self.draw_text(&format!("▲ Peak {}", short_bps(iface.tx_peak_hold_bps)), plot_right - 143.0, py_tx_peak - 9.0, 9.5, pal.tx_text);
@@ -791,6 +843,7 @@ impl PulseNetRenderer {
     fn render_processes_drawer(
         &mut self,
         top_processes: &[ProcessNetInfo],
+        filter_iface: Option<&str>,
         x: f32,
         y: f32,
         w: f32,
@@ -800,22 +853,33 @@ impl PulseNetRenderer {
         self.fill_rect(x, y, w, h, pal.popup_bg);
         self.stroke_rect(x, y, w, h, pal.popup_border, 1.2);
 
-        self.draw_text(
-            "⚡ Procesos y Sockets de Red Activos (ss -tupn) — Presioná [P] para ocultar",
-            x + 10.0,
-            y + 6.0,
-            11.5,
-            pal.text_accent,
-        );
+        let title = match filter_iface {
+            Some(name) => format!("⚡ Procesos y Sockets Activos ({}) — Presioná [P] para ocultar", name),
+            None => "⚡ Procesos y Sockets Activos (ss -tupn) — Presioná [P] para ocultar".to_string(),
+        };
+        self.draw_text(&title, x + 10.0, y + 6.0, 11.5, pal.text_accent);
         self.stroke_line(x + 6.0, y + 22.0, x + w - 6.0, y + 22.0, pal.card_border, 1.0, false);
 
-        if top_processes.is_empty() {
-            self.draw_text("No hay sockets TCP/UDP con procesos activos detectados en este momento.", x + 12.0, y + 36.0, 11.0, pal.text_muted);
+        let visible: Vec<&ProcessNetInfo> = top_processes
+            .iter()
+            .filter(|p| match filter_iface {
+                Some(name) => p.iface.as_deref() == Some(name),
+                None => true,
+            })
+            .take(4)
+            .collect();
+
+        if visible.is_empty() {
+            let empty_msg = match filter_iface {
+                Some(name) => format!("No hay sockets TCP/UDP activos detectados en {}.", name),
+                None => "No hay sockets TCP/UDP con procesos activos detectados en este momento.".to_string(),
+            };
+            self.draw_text(&empty_msg, x + 12.0, y + 36.0, 11.0, pal.text_muted);
             return;
         }
 
         let mut py = y + 26.0;
-        for proc in top_processes.iter().take(4) {
+        for proc in visible {
             let pid_str = proc.pid.map(|p| format!("PID {:>5}", p)).unwrap_or_else(|| "        ".to_string());
             let line = format!(
                 "{:<4} {:<10} {:<14}  {:<19} -> {:<20} [{}]",
@@ -850,7 +914,13 @@ impl PulseNetRenderer {
         self.fill_led(12.0, 10.0, 3.5, if rx_active { pal.led_rx_on } else { pal.led_rx_off }, rx_active);
         self.fill_led(22.0, 10.0, 3.5, if tx_active { pal.led_tx_on } else { pal.led_tx_off }, tx_active);
 
-        let head = format!("{} ({:.0}M)", iface.name, iface.tx_phy_mbps);
+        let head = if !iface.is_up {
+            format!("{} (DOWN)", iface.name)
+        } else if iface.tx_phy_mbps > 0.0 {
+            format!("{} ({:.0}M)", iface.name, iface.tx_phy_mbps)
+        } else {
+            iface.name.clone()
+        };
         self.draw_text(&head, 32.0, 4.0, 11.5, pal.text_primary);
 
         let ceil_bps = iface.effective_ceiling_bps(scale_mode);
@@ -864,8 +934,12 @@ impl PulseNetRenderer {
         let sp_bottom = h - 26.0;
         let sp_w = sp_right - sp_left;
         let sp_h = sp_bottom - sp_top;
+        let sp_half_h = sp_h * 0.5;
 
         self.fill_rect(sp_left, sp_top, sp_w, sp_h, pal.plot_bg);
+        if style == GraphStyle::OpposingWmnet {
+            self.stroke_line(sp_left, sp_top + sp_half_h, sp_right, sp_top + sp_half_h, pal.grid_line, 1.0, true);
+        }
         self.stroke_rect(sp_left, sp_top, sp_w, sp_h, pal.card_border, 1.0);
 
         let n = iface.history.len();
@@ -889,8 +963,8 @@ impl PulseNetRenderer {
                         tx_pts.push((px, sp_top + sp_h * (1.0 - tx_r)));
                     }
                     GraphStyle::OpposingWmnet => {
-                        rx_pts.push((px, sp_top + rx_r * sp_h));
-                        tx_pts.push((px, sp_bottom - tx_r * sp_h));
+                        rx_pts.push((px, sp_top + rx_r * sp_half_h));
+                        tx_pts.push((px, sp_bottom - tx_r * sp_half_h));
                     }
                 }
             }
