@@ -2,7 +2,9 @@ mod collector;
 mod icon;
 mod renderer;
 
+use std::collections::BTreeMap;
 use std::env;
+use std::process;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,7 +16,9 @@ use x11rb::protocol::xproto::{
 use x11rb::protocol::Event;
 use x11rb::wrapper::ConnectionExt as WrapperConnectionExt;
 
-use crate::collector::{InterfaceData, NetworkCollector, ScaleMode, ScaleType};
+use crate::collector::{
+    ordered_interfaces_from, InterfaceData, NetworkCollector, ScaleMode, ScaleType,
+};
 use crate::renderer::{
     ideal_window_height, FreezeState, GraphStyle, MrtgRenderer, ScalePopupState, ThemeMode,
     MINI_DESKLET_HEIGHT, MINI_DESKLET_WIDTH,
@@ -36,7 +40,7 @@ USO:
     pnet [OPCIONES] [INTERFAZ]
 
 ARGUMENTOS:
-    [INTERFAZ]         Opcional: iniciar mostrando solo esta interfaz (ej. wlp3s0)
+    [INTERFAZ]         Opcional: iniciar mostrando solo esta interfaz (ej. eth0, wlan0)
 
 OPCIONES:
     --minimal          Iniciar en modo minimalista puro (sin LEDs, peak hold ni chiches)
@@ -69,17 +73,17 @@ ATAJOS DE TECLADO EN LA VENTANA:
     T                  Alternar tema: Oscuro Moderno <-> Claro Clásico
     A                  Mostrar todas las interfaces activas apiladas
     I                  Incluir / ocultar interfaces desconectadas (DOWN)
-    1, 2, 3, 4         Ver únicamente la interfaz #1 (wlp3s0), #2, #3 o #4
+    1, 2, 3, 4         Ver únicamente la interfaz #1, #2, #3 o #4
     Q / Esc            Salir (o cerrar el menú de escala si está abierto)"
     );
 }
 
 fn count_visible_interfaces(
-    collector: &NetworkCollector,
+    interfaces: &BTreeMap<String, InterfaceData>,
     filter_mode: &FilterMode,
     show_inactive: bool,
 ) -> usize {
-    let all = collector.ordered_interfaces(show_inactive);
+    let all = ordered_interfaces_from(interfaces, show_inactive);
     match filter_mode {
         FilterMode::AllActive => all.len().max(1),
         FilterMode::SingleName(name) => {
@@ -173,19 +177,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 start_with_proc = true;
             }
             "-i" | "--isp" => {
-                if let Some(next_val) = args.get(i + 1) {
-                    if let Ok(mbps) = next_val.parse::<f64>() {
-                        if mbps > 0.0 {
-                            scale_mode = ScaleMode::FixedMbps(mbps);
-                        }
+                let Some(next_val) = args.get(i + 1) else {
+                    eprintln!("Error: {} requiere un valor numérico positivo en Mbps (ej. --isp 300).", args[i]);
+                    process::exit(1);
+                };
+                match next_val.parse::<f64>() {
+                    Ok(mbps) if mbps.is_finite() && mbps > 0.0 => {
+                        scale_mode = ScaleMode::FixedMbps(mbps);
+                        i += 1;
                     }
-                    i += 1;
+                    _ => {
+                        eprintln!(
+                            "Error: valor inválido '{}' para {} (se esperaba un número positivo en Mbps).",
+                            next_val, args[i]
+                        );
+                        process::exit(1);
+                    }
                 }
             }
-            other if !other.starts_with('-') => {
+            other if other.starts_with('-') => {
+                eprintln!("Error: opción desconocida '{}' (usá --help para ver las opciones).", other);
+                process::exit(1);
+            }
+            other => {
                 filter_mode = FilterMode::SingleName(other.to_string());
             }
-            _ => {}
         }
         i += 1;
     }
@@ -196,7 +212,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         collector.refresh_top_processes();
     }
 
-    let initial_graphs = count_visible_interfaces(&collector, &filter_mode, show_inactive);
+    let initial_graphs = count_visible_interfaces(&collector.interfaces, &filter_mode, show_inactive);
 
     let (conn, screen_num) = x11rb::connect(None)?;
     let screen = &conn.setup().roots[screen_num];
@@ -303,6 +319,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut renderer = MrtgRenderer::new(init_w as u32, init_h as u32);
     let mut popup = ScalePopupState::new();
     let mut freeze_state = FreezeState::default();
+    let mut frozen_snapshot: Option<BTreeMap<String, InterfaceData>> = None;
+    let mut keymap = KeyboardMap::from_conn(&conn)?;
 
     let mut cur_w = init_w as u32;
     let mut cur_h = init_h as u32;
@@ -321,18 +339,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         needs_redraw = true;
                     }
                 }
+                Event::MappingNotify(_) => {
+                    if let Ok(new_map) = KeyboardMap::from_conn(&conn) {
+                        keymap = new_map;
+                    }
+                }
                 Event::ConfigureNotify(ev) => {
                     let nw = ev.width as u32;
                     let nh = ev.height as u32;
                     if nw != cur_w || nh != cur_h {
                         cur_w = nw;
                         cur_h = nh;
+                        if !is_mini_desklet {
+                            saved_normal_size = (cur_w, cur_h);
+                        }
                         renderer.resize(cur_w, cur_h);
                         needs_redraw = true;
                     }
                 }
                 Event::ClientMessage(ev) => {
-                    if is_delete_message(&ev, wm_delete_window) {
+                    if is_delete_message(&ev, wm_protocols, wm_delete_window) {
                         return Ok(());
                     }
                 }
@@ -412,20 +438,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                                     filter_mode = FilterMode::AllActive;
                                                 }
                                             }
+                                            let source_map = frozen_snapshot.as_ref().unwrap_or(&collector.interfaces);
                                             let vis_count = count_visible_interfaces(
-                                                &collector,
+                                                source_map,
                                                 &filter_mode,
                                                 show_inactive,
                                             );
-                                            resize_window_to_fit(
-                                                &conn,
-                                                win_id,
-                                                cur_w,
-                                                &mut cur_h,
-                                                &mut renderer,
-                                                vis_count,
-                                                collector.show_top_processes,
-                                            )?;
+                                            if is_mini_desklet {
+                                                saved_normal_size.1 = ideal_window_height(
+                                                    vis_count,
+                                                    collector.show_top_processes,
+                                                );
+                                            } else {
+                                                resize_window_to_fit(
+                                                    &conn,
+                                                    win_id,
+                                                    cur_w,
+                                                    &mut cur_h,
+                                                    &mut renderer,
+                                                    vis_count,
+                                                    collector.show_top_processes,
+                                                )?;
+                                                saved_normal_size = (cur_w, cur_h);
+                                            }
                                             needs_redraw = true;
                                         }
                                     } else {
@@ -472,23 +507,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 Event::KeyPress(ev) => {
+                    let sym = keymap.keysym(ev.detail);
+
                     if popup.is_open {
-                        if let Some(digit) = keycode_to_digit_or_dot(ev.detail) {
+                        if let Some(digit) = keysym_to_digit_or_dot(sym) {
                             if popup.custom_input.len() < 8 {
                                 popup.custom_input.push(digit);
                                 needs_redraw = true;
                             }
                             continue;
                         }
-                        match ev.detail {
-                            22 => { // Backspace
+                        match sym {
+                            XK_BACKSPACE => {
                                 popup.custom_input.pop();
                                 needs_redraw = true;
                                 continue;
                             }
-                            36 | 104 => { // Enter
+                            XK_RETURN | XK_KP_ENTER => {
                                 if let Ok(val) = popup.custom_input.trim().parse::<f64>() {
-                                    if val > 0.0 {
+                                    if val.is_finite() && val > 0.0 {
                                         scale_mode = ScaleMode::FixedMbps(val);
                                     }
                                 }
@@ -497,7 +534,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 needs_redraw = true;
                                 continue;
                             }
-                            9 => { // Escape
+                            XK_ESCAPE | XK_LOWER_Q | XK_UPPER_Q => {
                                 popup.is_open = false;
                                 popup.custom_input.clear();
                                 needs_redraw = true;
@@ -507,29 +544,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
 
-                    match ev.detail {
-                        // Q (24) o Escape (9)
-                        24 | 9 => return Ok(()),
-                        // Espacio (65): Pausar / Descongelar visualización
-                        65 => {
+                    match sym {
+                        XK_LOWER_Q | XK_UPPER_Q | XK_ESCAPE => return Ok(()),
+                        // Espacio: Pausar / Descongelar visualización con snapshot real
+                        XK_SPACE => {
                             freeze_state.is_frozen = !freeze_state.is_frozen;
-                            if !freeze_state.is_frozen {
+                            if freeze_state.is_frozen {
+                                frozen_snapshot = Some(collector.interfaces.clone());
+                            } else {
+                                frozen_snapshot = None;
                                 freeze_state.hover_pos = None;
                             }
                             needs_redraw = true;
                         }
-                        // O (32): Alternar Clásico MRTG <-> Opuesto wmnet
-                        32 => {
+                        // O: Alternar Clásico Pulse <-> Opuesto wmnet
+                        XK_LOWER_O | XK_UPPER_O => {
                             graph_style = graph_style.toggle();
                             needs_redraw = true;
                         }
-                        // L (46): Alternar Lineal <-> Logarítmica
-                        46 => {
+                        // L: Alternar Lineal <-> Logarítmica
+                        XK_LOWER_L | XK_UPPER_L => {
                             scale_type = scale_type.toggle();
                             needs_redraw = true;
                         }
-                        // M (58) o D (40): Alternar Mini-Desklet
-                        58 | 40 => {
+                        // M o D: Alternar Mini-Desklet con EWMH Always-on-Top
+                        XK_LOWER_M | XK_UPPER_M | XK_LOWER_D | XK_UPPER_D => {
                             is_mini_desklet = !is_mini_desklet;
                             if is_mini_desklet {
                                 saved_normal_size = (cur_w, cur_h);
@@ -540,12 +579,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     win_id,
                                     &ConfigureWindowAux::new().width(cur_w).height(cur_h),
                                 )?;
-                                conn.change_property32(
-                                    PropMode::REPLACE,
+                                set_window_always_on_top(
+                                    &conn,
+                                    screen.root,
                                     win_id,
                                     net_wm_state,
-                                    AtomEnum::ATOM,
-                                    &[net_wm_state_above],
+                                    net_wm_state_above,
+                                    true,
                                 )?;
                             } else {
                                 cur_w = saved_normal_size.0;
@@ -555,19 +595,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     win_id,
                                     &ConfigureWindowAux::new().width(cur_w).height(cur_h),
                                 )?;
-                                conn.delete_property(win_id, net_wm_state)?;
+                                set_window_always_on_top(
+                                    &conn,
+                                    screen.root,
+                                    win_id,
+                                    net_wm_state,
+                                    net_wm_state_above,
+                                    false,
+                                )?;
                             }
                             conn.flush()?;
                             needs_redraw = true;
                         }
-                        // P (33): Cajón de procesos top
-                        33 => {
+                        // P: Cajón de procesos top
+                        XK_LOWER_P | XK_UPPER_P => {
                             collector.show_top_processes = !collector.show_top_processes;
                             if collector.show_top_processes {
                                 collector.refresh_top_processes();
                             }
-                            if !is_mini_desklet {
-                                let vis_count = count_visible_interfaces(&collector, &filter_mode, show_inactive);
+                            let source_map = frozen_snapshot.as_ref().unwrap_or(&collector.interfaces);
+                            let vis_count = count_visible_interfaces(
+                                source_map,
+                                &filter_mode,
+                                show_inactive,
+                            );
+                            if is_mini_desklet {
+                                saved_normal_size.1 = ideal_window_height(
+                                    vis_count,
+                                    collector.show_top_processes,
+                                );
+                            } else {
                                 resize_window_to_fit(
                                     &conn,
                                     win_id,
@@ -577,80 +634,112 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     vis_count,
                                     collector.show_top_processes,
                                 )?;
+                                saved_normal_size = (cur_w, cur_h);
                             }
                             needs_redraw = true;
                         }
-                        // U (30): cambiar modo de escala
-                        30 => {
+                        // U: cambiar modo de escala
+                        XK_LOWER_U | XK_UPPER_U => {
                             scale_mode = scale_mode.next();
                             needs_redraw = true;
                         }
-                        // H (43): alternar curva Half-Duplex
-                        43 => {
+                        // H: alternar curva Half-Duplex
+                        XK_LOWER_H | XK_UPPER_H => {
                             show_half_duplex_total = !show_half_duplex_total;
                             needs_redraw = true;
                         }
-                        // T (28): alternar tema
-                        28 => {
+                        // T: alternar tema
+                        XK_LOWER_T | XK_UPPER_T => {
                             theme_mode = theme_mode.toggle();
                             needs_redraw = true;
                         }
-                        // A (38): todas las interfaces
-                        38 => {
+                        // A: todas las interfaces
+                        XK_LOWER_A | XK_UPPER_A => {
                             filter_mode = FilterMode::AllActive;
+                            let source_map = frozen_snapshot.as_ref().unwrap_or(&collector.interfaces);
                             let vis_count = count_visible_interfaces(
-                                &collector,
+                                source_map,
                                 &filter_mode,
                                 show_inactive,
                             );
-                            resize_window_to_fit(
-                                &conn,
-                                win_id,
-                                cur_w,
-                                &mut cur_h,
-                                &mut renderer,
-                                vis_count,
-                                collector.show_top_processes,
-                            )?;
+                            if is_mini_desklet {
+                                saved_normal_size.1 = ideal_window_height(
+                                    vis_count,
+                                    collector.show_top_processes,
+                                );
+                            } else {
+                                resize_window_to_fit(
+                                    &conn,
+                                    win_id,
+                                    cur_w,
+                                    &mut cur_h,
+                                    &mut renderer,
+                                    vis_count,
+                                    collector.show_top_processes,
+                                )?;
+                                saved_normal_size = (cur_w, cur_h);
+                            }
                             needs_redraw = true;
                         }
-                        // I (31): alternar inactivas
-                        31 => {
+                        // I: alternar inactivas
+                        XK_LOWER_I | XK_UPPER_I => {
                             show_inactive = !show_inactive;
+                            let source_map = frozen_snapshot.as_ref().unwrap_or(&collector.interfaces);
                             let vis_count = count_visible_interfaces(
-                                &collector,
+                                source_map,
                                 &filter_mode,
                                 show_inactive,
                             );
-                            resize_window_to_fit(
-                                &conn,
-                                win_id,
-                                cur_w,
-                                &mut cur_h,
-                                &mut renderer,
-                                vis_count,
-                                collector.show_top_processes,
-                            )?;
+                            if is_mini_desklet {
+                                saved_normal_size.1 = ideal_window_height(
+                                    vis_count,
+                                    collector.show_top_processes,
+                                );
+                            } else {
+                                resize_window_to_fit(
+                                    &conn,
+                                    win_id,
+                                    cur_w,
+                                    &mut cur_h,
+                                    &mut renderer,
+                                    vis_count,
+                                    collector.show_top_processes,
+                                )?;
+                                saved_normal_size = (cur_w, cur_h);
+                            }
                             needs_redraw = true;
                         }
-                        // 1..4 (10..13)
-                        code @ 10..=13 => {
-                            let idx = (code - 10) as usize;
+                        // 1..4 (fila superior o keypad)
+                        XK_1..=XK_4 | XK_KP_1..=XK_KP_4 => {
+                            let idx = if (XK_1..=XK_4).contains(&sym) {
+                                (sym - XK_1) as usize
+                            } else {
+                                (sym - XK_KP_1) as usize
+                            };
                             filter_mode = FilterMode::SingleIndex(idx);
+                            let source_map = frozen_snapshot.as_ref().unwrap_or(&collector.interfaces);
                             let vis_count = count_visible_interfaces(
-                                &collector,
+                                source_map,
                                 &filter_mode,
                                 show_inactive,
                             );
-                            resize_window_to_fit(
-                                &conn,
-                                win_id,
-                                cur_w,
-                                &mut cur_h,
-                                &mut renderer,
-                                vis_count,
-                                collector.show_top_processes,
-                            )?;
+                            if is_mini_desklet {
+                                saved_normal_size.1 = ideal_window_height(
+                                    vis_count,
+                                    collector.show_top_processes,
+                                );
+                            } else {
+                                resize_window_to_fit(
+                                    &conn,
+                                    win_id,
+                                    cur_w,
+                                    &mut cur_h,
+                                    &mut renderer,
+                                    vis_count,
+                                    collector.show_top_processes,
+                                )?;
+                                saved_normal_size = (cur_w, cur_h);
+                            }
                             needs_redraw = true;
                         }
                         _ => {}
@@ -664,11 +753,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if now.duration_since(last_tick) >= Duration::from_secs(1) {
             collector.sample();
             last_tick = now;
-            needs_redraw = true;
+            if !freeze_state.is_frozen {
+                needs_redraw = true;
+            }
         }
 
         if needs_redraw {
-            let all_ordered = collector.ordered_interfaces(show_inactive);
+            let source_map = frozen_snapshot.as_ref().unwrap_or(&collector.interfaces);
+            let all_ordered = ordered_interfaces_from(source_map, show_inactive);
             let (selected, filter_label): (Vec<&InterfaceData>, String) = match &filter_mode {
                 FilterMode::AllActive => {
                     let lbl = if show_inactive {
@@ -733,35 +825,109 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
-fn keycode_to_digit_or_dot(code: u8) -> Option<char> {
-    match code {
-        10 => Some('1'),
-        11 => Some('2'),
-        12 => Some('3'),
-        13 => Some('4'),
-        14 => Some('5'),
-        15 => Some('6'),
-        16 => Some('7'),
-        17 => Some('8'),
-        18 => Some('9'),
-        19 => Some('0'),
-        90 => Some('0'),
-        87 => Some('1'),
-        88 => Some('2'),
-        89 => Some('3'),
-        83 => Some('4'),
-        84 => Some('5'),
-        85 => Some('6'),
-        79 => Some('7'),
-        80 => Some('8'),
-        81 => Some('9'),
-        60 | 59 | 91 => Some('.'),
+// X11 KeySym constants (layout-independent)
+const XK_SPACE: u32 = 0x0020;
+const XK_COMMA: u32 = 0x002c;
+const XK_PERIOD: u32 = 0x002e;
+const XK_0: u32 = 0x0030;
+const XK_1: u32 = 0x0031;
+const XK_4: u32 = 0x0034;
+const XK_9: u32 = 0x0039;
+const XK_UPPER_A: u32 = 0x0041;
+const XK_UPPER_D: u32 = 0x0044;
+const XK_UPPER_H: u32 = 0x0048;
+const XK_UPPER_I: u32 = 0x0049;
+const XK_UPPER_L: u32 = 0x004c;
+const XK_UPPER_M: u32 = 0x004d;
+const XK_UPPER_O: u32 = 0x004f;
+const XK_UPPER_P: u32 = 0x0050;
+const XK_UPPER_Q: u32 = 0x0051;
+const XK_UPPER_T: u32 = 0x0054;
+const XK_UPPER_U: u32 = 0x0055;
+const XK_LOWER_A: u32 = 0x0061;
+const XK_LOWER_D: u32 = 0x0064;
+const XK_LOWER_H: u32 = 0x0068;
+const XK_LOWER_I: u32 = 0x0069;
+const XK_LOWER_L: u32 = 0x006c;
+const XK_LOWER_M: u32 = 0x006d;
+const XK_LOWER_O: u32 = 0x006f;
+const XK_LOWER_P: u32 = 0x0070;
+const XK_LOWER_Q: u32 = 0x0071;
+const XK_LOWER_T: u32 = 0x0074;
+const XK_LOWER_U: u32 = 0x0075;
+const XK_BACKSPACE: u32 = 0xff08;
+const XK_RETURN: u32 = 0xff0d;
+const XK_ESCAPE: u32 = 0xff1b;
+const XK_KP_ENTER: u32 = 0xff8d;
+const XK_KP_DECIMAL: u32 = 0xffae;
+const XK_KP_0: u32 = 0xffb0;
+const XK_KP_1: u32 = 0xffb1;
+const XK_KP_4: u32 = 0xffb4;
+const XK_KP_9: u32 = 0xffb9;
+
+struct KeyboardMap {
+    min_keycode: u8,
+    keysyms_per_keycode: usize,
+    keysyms: Vec<u32>,
+}
+
+impl KeyboardMap {
+    fn from_conn<C: Connection>(conn: &C) -> Result<Self, Box<dyn std::error::Error>> {
+        let min_kc = conn.setup().min_keycode;
+        let max_kc = conn.setup().max_keycode;
+        let count = max_kc.saturating_sub(min_kc).saturating_add(1);
+        let reply = conn.get_keyboard_mapping(min_kc, count)?.reply()?;
+        Ok(Self {
+            min_keycode: min_kc,
+            keysyms_per_keycode: reply.keysyms_per_keycode as usize,
+            keysyms: reply.keysyms,
+        })
+    }
+
+    fn keysym(&self, keycode: u8) -> u32 {
+        if keycode < self.min_keycode || self.keysyms_per_keycode == 0 {
+            return 0;
+        }
+        let idx = (keycode - self.min_keycode) as usize * self.keysyms_per_keycode;
+        self.keysyms.get(idx).copied().unwrap_or(0)
+    }
+}
+
+fn keysym_to_digit_or_dot(sym: u32) -> Option<char> {
+    match sym {
+        XK_0..=XK_9 => char::from_u32(sym),
+        XK_KP_0..=XK_KP_9 => char::from_u32(XK_0 + (sym - XK_KP_0)),
+        XK_PERIOD | XK_COMMA | XK_KP_DECIMAL => Some('.'),
         _ => None,
     }
 }
 
-fn is_delete_message(ev: &ClientMessageEvent, wm_delete_window: u32) -> bool {
-    ev.format == 32 && ev.data.as_data32()[0] == wm_delete_window
+fn set_window_always_on_top<C: Connection>(
+    conn: &C,
+    root: Window,
+    win_id: Window,
+    net_wm_state: u32,
+    net_wm_state_above: u32,
+    above: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let action: u32 = if above { 1 } else { 0 }; // _NET_WM_STATE_ADD = 1, _NET_WM_STATE_REMOVE = 0
+    let ev = ClientMessageEvent::new(
+        32,
+        win_id,
+        net_wm_state,
+        [action, net_wm_state_above, 0, 1, 0],
+    );
+    conn.send_event(
+        false,
+        root,
+        EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+        ev,
+    )?;
+    Ok(())
+}
+
+fn is_delete_message(ev: &ClientMessageEvent, wm_protocols: u32, wm_delete_window: u32) -> bool {
+    ev.type_ == wm_protocols && ev.format == 32 && ev.data.as_data32()[0] == wm_delete_window
 }
 
 fn present_buffer_chunked<C: Connection>(

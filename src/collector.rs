@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -177,6 +177,7 @@ pub struct InterfaceData {
     pub rx_peak_hold_timer: u8,
     pub tx_peak_hold_timer: u8,
     pub is_saturated: bool,
+    pub samples_collected: usize,
     pub history: VecDeque<TrafficSample>,
 }
 
@@ -221,6 +222,7 @@ impl InterfaceData {
             rx_peak_hold_timer: 0,
             tx_peak_hold_timer: 0,
             is_saturated: false,
+            samples_collected: 0,
             history,
         }
     }
@@ -263,10 +265,10 @@ impl InterfaceData {
             }
             sum_v += s.rx_bps;
         }
-        let avg_v = if self.history.is_empty() {
+        let avg_v = if self.samples_collected == 0 {
             0.0
         } else {
-            sum_v / (self.history.len() as f64)
+            sum_v / (self.samples_collected as f64)
         };
         let cur_v = self.history.back().map(|s| s.rx_bps).unwrap_or(0.0);
         (max_v, avg_v, cur_v)
@@ -281,10 +283,10 @@ impl InterfaceData {
             }
             sum_v += s.tx_bps;
         }
-        let avg_v = if self.history.is_empty() {
+        let avg_v = if self.samples_collected == 0 {
             0.0
         } else {
-            sum_v / (self.history.len() as f64)
+            sum_v / (self.samples_collected as f64)
         };
         let cur_v = self.history.back().map(|s| s.tx_bps).unwrap_or(0.0);
         (max_v, avg_v, cur_v)
@@ -300,10 +302,10 @@ impl InterfaceData {
             }
             sum_v += tot;
         }
-        let avg_v = if self.history.is_empty() {
+        let avg_v = if self.samples_collected == 0 {
             0.0
         } else {
-            sum_v / (self.history.len() as f64)
+            sum_v / (self.samples_collected as f64)
         };
         let cur_v = self
             .history
@@ -342,6 +344,7 @@ impl NetworkCollector {
         self.last_sample_time = now;
 
         if let Ok(content) = fs::read_to_string("/proc/net/dev") {
+            let mut seen = BTreeSet::new();
             for line in content.lines().skip(2) {
                 let Some((iface_raw, rest)) = line.split_once(':') else {
                     continue;
@@ -355,6 +358,8 @@ impl NetworkCollector {
                 if cols.len() < 10 {
                     continue;
                 }
+                seen.insert(iface.to_string());
+
                 let rx_bytes = cols[0].parse::<u64>().unwrap_or(0);
                 let rx_packets = cols[1].parse::<u64>().unwrap_or(0);
                 let tx_bytes = cols[8].parse::<u64>().unwrap_or(0);
@@ -404,6 +409,7 @@ impl NetworkCollector {
                             entry.history.pop_front();
                         }
                         entry.history.push_back(TrafficSample { rx_bps, tx_bps });
+                        entry.samples_collected = (entry.samples_collected + 1).min(HISTORY_LEN);
                     }
                     entry.last_rx_bytes = rx_bytes;
                     entry.last_tx_bytes = tx_bytes;
@@ -416,6 +422,7 @@ impl NetworkCollector {
                     );
                 }
             }
+            self.interfaces.retain(|name, _| seen.contains(name));
         }
 
         self.tick_counter += 1;
@@ -477,7 +484,7 @@ impl NetworkCollector {
     }
 
     pub fn refresh_link_negotiation(&mut self) {
-        let mut primary_phy_bps = 100_000_000.0_f64;
+        let mut primary_phy_bps: Option<f64> = None;
 
         for iface in self.interfaces.values_mut() {
             let oper = fs::read_to_string(format!("/sys/class/net/{}/operstate", iface.name))
@@ -487,15 +494,17 @@ impl NetworkCollector {
 
             if iface.is_wifi {
                 iface.duplex = DuplexMode::HalfDuplexWifi;
-                if let Ok(output) = Command::new("/usr/sbin/iw")
-                    .args(["dev", &iface.name, "link"])
-                    .output()
-                {
-                    let text = String::from_utf8_lossy(&output.stdout);
+                if let Some(text) = run_iw_link(&iface.name) {
                     if text.contains("Not connected") {
                         iface.is_up = false;
                         iface.ssid = "Desconectado".to_string();
-                    } else {
+                        iface.signal_dbm = None;
+                        iface.mcs_detail.clear();
+                        iface.tx_phy_mbps = 0.0;
+                        iface.rx_phy_mbps = 0.0;
+                        iface.negotiated_bps = 100_000_000.0;
+                        iface.is_saturated = false;
+                    } else if !text.trim().is_empty() {
                         iface.is_up = true;
                         let mut tx_mbps = 0.0_f64;
                         let mut rx_mbps = 0.0_f64;
@@ -525,7 +534,9 @@ impl NetworkCollector {
                         iface.tx_phy_mbps = if tx_mbps > 0.0 { tx_mbps } else { negotiated_mbps };
                         iface.rx_phy_mbps = if rx_mbps > 0.0 { rx_mbps } else { negotiated_mbps };
                         iface.negotiated_bps = negotiated_mbps * 1_000_000.0;
-                        primary_phy_bps = iface.negotiated_bps;
+                        primary_phy_bps = Some(
+                            primary_phy_bps.map_or(iface.negotiated_bps, |p| p.max(iface.negotiated_bps)),
+                        );
                     }
                 }
             } else {
@@ -536,6 +547,11 @@ impl NetworkCollector {
                         iface.negotiated_bps = spd_mbps * 1_000_000.0;
                         iface.tx_phy_mbps = spd_mbps;
                         iface.rx_phy_mbps = spd_mbps;
+                        if iface.is_up && iface.duplex != DuplexMode::Virtual {
+                            primary_phy_bps = Some(
+                                primary_phy_bps.map_or(iface.negotiated_bps, |p| p.max(iface.negotiated_bps)),
+                            );
+                        }
                     }
                 }
                 let dup_str = fs::read_to_string(format!("/sys/class/net/{}/duplex", iface.name))
@@ -549,41 +565,51 @@ impl NetworkCollector {
         }
 
         // Para interfaces virtuales sin speed propio (ej. tailscale0), heredar capacidad del vínculo físico activo
+        let inherited_bps = primary_phy_bps.unwrap_or(100_000_000.0);
         for iface in self.interfaces.values_mut() {
             if iface.duplex == DuplexMode::Virtual {
-                iface.negotiated_bps = primary_phy_bps;
-                iface.tx_phy_mbps = primary_phy_bps / 1_000_000.0;
-                iface.rx_phy_mbps = primary_phy_bps / 1_000_000.0;
+                iface.negotiated_bps = inherited_bps;
+                iface.tx_phy_mbps = inherited_bps / 1_000_000.0;
+                iface.rx_phy_mbps = inherited_bps / 1_000_000.0;
             }
         }
     }
+}
 
-    pub fn ordered_interfaces(&self, show_inactive: bool) -> Vec<&InterfaceData> {
-        let mut list: Vec<&InterfaceData> = self
-            .interfaces
-            .values()
-            .filter(|i| show_inactive || i.is_up || i.last_rx_bytes > 0 || i.last_tx_bytes > 0)
-            .collect();
+pub fn ordered_interfaces_from(
+    interfaces: &BTreeMap<String, InterfaceData>,
+    show_inactive: bool,
+) -> Vec<&InterfaceData> {
+    let mut list: Vec<&InterfaceData> = interfaces
+        .values()
+        .filter(|i| show_inactive || i.is_up)
+        .collect();
 
-        list.sort_by(|a, b| {
-            let a_prio = if a.name == "wlp3s0" {
+    list.sort_by(|a, b| {
+        let prio = |i: &InterfaceData| -> u8 {
+            if i.is_up && i.duplex != DuplexMode::Virtual {
                 0
-            } else if a.is_up {
+            } else if i.is_up {
                 1
             } else {
                 2
-            };
-            let b_prio = if b.name == "wlp3s0" {
-                0
-            } else if b.is_up {
-                1
-            } else {
-                2
-            };
-            a_prio.cmp(&b_prio).then_with(|| a.name.cmp(&b.name))
-        });
-        list
+            }
+        };
+        prio(a).cmp(&prio(b)).then_with(|| a.name.cmp(&b.name))
+    });
+    list
+}
+
+fn run_iw_link(iface_name: &str) -> Option<String> {
+    for bin in ["iw", "/usr/sbin/iw", "/sbin/iw"] {
+        if let Ok(output) = Command::new(bin).args(["dev", iface_name, "link"]).output() {
+            if output.status.success() {
+                return Some(String::from_utf8_lossy(&output.stdout).into_owned());
+            }
+            return None;
+        }
     }
+    None
 }
 
 pub fn format_bps(bps: f64) -> String {

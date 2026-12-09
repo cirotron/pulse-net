@@ -1,5 +1,6 @@
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 use std::fs;
+use std::process::Command;
 use tiny_skia::{
     Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Rect, Stroke, StrokeDash,
     Transform,
@@ -249,9 +250,16 @@ impl PulseNetRenderer {
         let candidate_paths = [
             "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+            "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono-Bold.ttf",
+            "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono.ttf",
             "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf",
             "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/liberation-mono-fonts/LiberationMono-Bold.ttf",
+            "/usr/share/fonts/liberation-mono-fonts/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf",
             "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+            "/usr/share/fonts/dejavu/DejaVuSansMono-Bold.ttf",
+            "/usr/share/fonts/dejavu/DejaVuSansMono.ttf",
         ];
 
         for path in candidate_paths {
@@ -259,7 +267,24 @@ impl PulseNetRenderer {
                 return bytes;
             }
         }
-        panic!("No se encontró ninguna fuente TrueType monoespaciada en el sistema.");
+
+        // Fallback dinámico vía fontconfig (Fedora, NixOS, openSUSE, Alpine, etc.)
+        if let Ok(output) = Command::new("fc-match")
+            .args(["-f", "%{file}", "monospace"])
+            .output()
+        {
+            if output.status.success() {
+                let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                if !path.is_empty() {
+                    if let Ok(bytes) = fs::read(&path) {
+                        return bytes;
+                    }
+                }
+            }
+        }
+
+        eprintln!("Aviso: no se encontró ninguna fuente TrueType monoespaciada; se renderizará sin texto.");
+        Vec::new()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -320,7 +345,7 @@ impl PulseNetRenderer {
             }
         } else {
             let freeze_tag = if freeze_state.is_frozen {
-                " [⏸ CONGELADO / TIME-FREEZE]"
+                " [|| CONGELADO / TIME-FREEZE]"
             } else {
                 ""
             };
@@ -454,19 +479,21 @@ impl PulseNetRenderer {
                 .signal_dbm
                 .map(|d| format!("{d} dBm"))
                 .unwrap_or_else(|| "-".to_string());
-            format!(
-                " | SSID: {} ({}, PHY {:.0}M)",
-                iface.ssid, sig, iface.tx_phy_mbps
-            )
+            let phy = if iface.tx_phy_mbps > 0.0 {
+                format!("{:.0}M", iface.tx_phy_mbps)
+            } else {
+                "-".to_string()
+            };
+            format!(" | SSID: {} ({}, PHY {})", iface.ssid, sig, phy)
         } else {
             String::new()
         };
 
         let sat_badge = if !is_minimal && iface.is_saturated {
             if iface.is_wifi {
-                " [⚠️ SATURACIÓN CSMA/CA >65%]"
+                " [⚠ SATURACIÓN CSMA/CA >65%]"
             } else {
-                " [⚠️ SATURACIÓN ENLACE >90%]"
+                " [⚠ SATURACIÓN ENLACE >90%]"
             }
         } else {
             ""
@@ -505,11 +532,10 @@ impl PulseNetRenderer {
             });
         }
 
-        let footer_h = if iface.duplex.is_shared_medium() && show_half_duplex_total {
-            52.0
-        } else {
-            38.0
-        };
+        let show_hd_curve = style == GraphStyle::ClassicMrtg
+            && iface.duplex.is_shared_medium()
+            && show_half_duplex_total;
+        let footer_h = if show_hd_curve { 52.0 } else { 38.0 };
         let plot_left = x + 114.0;
         let plot_right = x + w - 14.0;
         let plot_top = y + 26.0;
@@ -586,17 +612,21 @@ impl PulseNetRenderer {
             }
         }
 
-        // Grilla vertical de tiempo
-        for step in (0..HISTORY_LEN).step_by(60) {
+        // Grilla vertical de tiempo (alineada desde el presente en el borde derecho)
+        for mins_ago in 0..=5usize {
+            let step = (HISTORY_LEN - 1).saturating_sub(mins_ago * 60);
             let px = plot_left + (step as f32 / (HISTORY_LEN - 1) as f32) * plot_w;
-            self.stroke_line(px, plot_top, px, plot_bottom, pal.grid_line, 1.0, true);
-            let mins_ago = (HISTORY_LEN - 1 - step) / 60;
+            if step > 0 && step < HISTORY_LEN - 1 {
+                self.stroke_line(px, plot_top, px, plot_bottom, pal.grid_line, 1.0, true);
+            }
             let t_lbl = if mins_ago == 0 {
                 "0m".to_string()
             } else {
                 format!("-{}m", mins_ago)
             };
-            self.draw_text(&t_lbl, px - 8.0, plot_bottom + 2.0, 10.5, pal.text_muted);
+            let lbl_w = self.measure_text(&t_lbl, 10.5);
+            let lbl_x = (px - lbl_w * 0.5).clamp(plot_left, plot_right - lbl_w);
+            self.draw_text(&t_lbl, lbl_x, plot_bottom + 2.0, 10.5, pal.text_muted);
         }
 
         let n = iface.history.len();
@@ -702,7 +732,12 @@ impl PulseNetRenderer {
 
                         self.fill_rect(tip_x, tip_y, tip_w, tip_h, pal.popup_bg);
                         self.stroke_rect(tip_x, tip_y, tip_w, tip_h, pal.popup_border, 1.2);
-                        self.draw_text(&format!("Hace -{}s (Muestra #{})", sec_ago, sample_idx), tip_x + 6.0, tip_y + 4.0, 11.0, pal.text_accent);
+                        let time_hdr = if sec_ago == 0 {
+                            format!("Ahora (Muestra #{})", sample_idx)
+                        } else {
+                            format!("Hace {}s (Muestra #{})", sec_ago, sample_idx)
+                        };
+                        self.draw_text(&time_hdr, tip_x + 6.0, tip_y + 4.0, 11.0, pal.text_accent);
                         self.draw_text(&format!("RX: {:>9} ({:>4.1}%)", format_bps(sample.rx_bps), (sample.rx_bps / ceil_bps) * 100.0), tip_x + 6.0, tip_y + 19.0, 11.0, pal.rx_text);
                         self.draw_text(&format!("TX: {:>9} ({:>4.1}%)", format_bps(sample.tx_bps), (sample.tx_bps / ceil_bps) * 100.0), tip_x + 6.0, tip_y + 34.0, 11.0, pal.tx_text);
                     }
@@ -737,7 +772,7 @@ impl PulseNetRenderer {
         );
         self.draw_text(&tx_line, plot_left, leg_y2, 12.0, pal.tx_text);
 
-        if iface.duplex.is_shared_medium() && show_half_duplex_total {
+        if show_hd_curve {
             let (hd_max, hd_avg, hd_cur) = iface.stats_total_half_duplex();
             let leg_y3 = leg_y2 + 13.0;
             let hd_line = format!(
@@ -1117,11 +1152,14 @@ impl PulseNetRenderer {
 
     fn measure_text(&self, text: &str, px_size: f32) -> f32 {
         let Ok(font) = FontRef::try_from_slice(&self.font_bytes) else {
-            return (text.len() as f32) * (px_size * 0.55);
+            return (text.chars().count() as f32) * (px_size * 0.55);
         };
         let scaled = font.as_scaled(PxScale::from(px_size));
         let mut width = 0.0_f32;
         for ch in text.chars() {
+            if ch == '\u{FE0F}' {
+                continue;
+            }
             width += scaled.h_advance(scaled.glyph_id(ch));
         }
         width
@@ -1141,6 +1179,9 @@ impl PulseNetRenderer {
         let data = self.pixmap.data_mut();
 
         for ch in text.chars() {
+            if ch == '\u{FE0F}' {
+                continue;
+            }
             let glyph_id = scaled.glyph_id(ch);
             let glyph = glyph_id.with_scale_and_position(scale, ab_glyph::point(cursor_x, baseline_y));
             cursor_x += scaled.h_advance(glyph_id);
@@ -1194,8 +1235,9 @@ fn calc_log_ratio(val_bps: f64, ceil_bps: f64) -> f32 {
 }
 
 fn truncate_str(s: &str, max_len: usize) -> String {
-    if s.len() > max_len {
-        format!("{}…", &s[..max_len.saturating_sub(1)])
+    if s.chars().count() > max_len {
+        let truncated: String = s.chars().take(max_len.saturating_sub(1)).collect();
+        format!("{}…", truncated)
     } else {
         s.to_string()
     }
