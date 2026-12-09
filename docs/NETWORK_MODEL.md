@@ -38,18 +38,21 @@ En Wi-Fi IEEE 802.11 (`802.11ac / Wi-Fi 5` o `802.11ax / Wi-Fi 6`), el medio fí
 
 En Linux, `/sys/class/net/wlp3s0/speed` no existe para interfaces inalámbricas porque el bitrate físico (`PHY rate`) varía dinámicamente según la modulación (`MCS`), el ancho de canal (`20/40/80/160 MHz`), el intervalo de guarda (`GI`) y la cantidad de flujos espaciales MIMO (`NSS`).
 
-`pulse-net` consulta `/usr/sbin/iw dev wlp3s0 link` y extrae:
+`pulse-net` busca `iw` primero en el `PATH` (con fallback a `/usr/sbin/iw` y `/sbin/iw`), ejecuta `iw dev <iface> link` y extrae:
 * `tx bitrate`: Refleja la negociación activa de tramas de datos (ej. `520.0 MBit/s VHT-MCS 6 80MHz VHT-NSS 2` o `390.0 MBit/s VHT-MCS 4 80MHz short GI VHT-NSS 2`).
 * `rx bitrate`: Cuando la interfaz no está recibiendo ráfagas A-MPDU de alta velocidad en ese instante, `nl80211` suele reportar el bitrate de la última trama de control/beacon recibida (que se transmite en `VHT-NSS 1` a menor velocidad). Por ello, la capacidad nominal del canal compartido se toma como $\max(\text{TX}_{\text{PHY}}, \text{RX}_{\text{PHY}})$.
 
 ---
 
-## 4. Los 3 Modos de Escala en `pulse-net` (Tecla `U`)
+## 4. Modos y Presets de Escala en `pulse-net` (Tecla `U` o Clic en Eje Y)
+
+Con la tecla **`U`** (o con la rueda / clic derecho sobre el eje Y) se ciclan **10 presets de escala**, y haciendo clic izquierdo en el eje Y también se puede ingresar cualquier valor manual en Mbps por teclado:
 
 1. **`FIJA 100% PHY (Unscaled)` *(Por defecto)*:**
-   * $\text{Techo } 100\% = \text{Bitrate PHY negociado}$ (ej. `520 Mbps` o `390 Mbps` en `wlp3s0`).
+   * $\text{Techo } 100\% = \text{Bitrate PHY negociado}$ (ej. `520 Mbps` en Wi-Fi o `1000 Mbps` en Ethernet).
 2. **`FIJA 100% Goodput CSMA/CA (65% PHY)`:**
-   * En 802.11, debido a los espacios inter-trama (`SIFS`/`DIFS`), preámbulos físicos, contención de canal y tramas `ACK` de capa MAC, el rendimiento útil máximo (*goodput* TCP/IP) ronda el **$65\%$ del bitrate PHY bruto** (por ejemplo, $\approx 338\text{ Mbps}$ sobre un PHY de $520\text{ Mbps}$).
-   * Este modo fija el $100\%$ del gráfico a ese techo real alcanzable por las aplicaciones.
-3. **`AUTO-ESCALA (Zoom Dinámico)`:**
+   * En 802.11, debido a los espacios inter-trama (`SIFS`/`DIFS`), preámbulos físicos, contención de canal y tramas `ACK` de capa MAC, el rendimiento útil máximo (*goodput* TCP/IP) ronda el **$65\%$ del bitrate PHY bruto** (por ejemplo, $\approx 338\text{ Mbps}$ sobre un PHY de $520\text{ Mbps}$). Este modo fija el $100\%$ del gráfico a ese techo alcanzable.
+3. **7 Presets Fijos de Ancho de Banda ISP (`50`, `100`, `200`, `300`, `500`, `600` y `1000 Mbps`):**
+   * Fijan el $100\%$ del eje Y al plan contratado al proveedor (también seleccionable al arrancar con `--isp <MBPS>` o escribiendo un número arbitrario en el menú del eje Y).
+4. **`AUTO-ESCALA (Zoom Dinámico)`:**
    * Ajusta el tope del eje Y al pico máximo de los últimos 5 minutos ($+15\%$ de margen) para inspeccionar tráfico pequeño con lupa.

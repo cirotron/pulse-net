@@ -22,8 +22,8 @@ flowchart LR
     E -->|PutImage por franjas| F["Ventana X11 / XWayland"]
 ```
 
-* **`tiny-skia` (`no-default-features`, con `simd`):** Rasterizador vectorial 2D de alta velocidad con instrucciones SIMD en CPU. Dibuja polígonos con antialiasing (el área verde de RX y el área ámbar Half-Duplex) y trazos punteados en menos de **0.4 milisegundos**.
-* **`ab_glyph`:** Rasterizador directo de glifos TrueType (`UbuntuMono-R.ttf`) sobre el buffer de píxeles sin depender de `Pango`, `Cairo` ni `HarfBuzz`.
+* **`tiny-skia` (`no-default-features`, con `simd`):** Rasterizador vectorial 2D de alta velocidad con instrucciones SIMD en CPU (SSE2 por defecto en `x86_64`). Dibuja polígonos con antialiasing (el área verde de RX y el área ámbar Half-Duplex) y trazos punteados en menos de **0.4 milisegundos**.
+* **`ab_glyph`:** Rasterizador directo de glifos TrueType (`DejaVu Sans Mono`, `Liberation Mono` o la fuente resuelta vía `fc-match monospace`) sobre el buffer de píxeles sin depender de `Pango`, `Cairo` ni `HarfBuzz`.
 * **`x11rb`:** Cliente puro en Rust del protocolo X11 sin librerías C intermedias.
 
 ---
@@ -32,7 +32,7 @@ flowchart LR
 
 En el protocolo X11, una solicitud `PutImage` tiene un límite máximo de longitud (`max-request-length`, típicamente 256 KB sin extensión BigRequests). Si una ventana se redimensiona a pantalla completa (por ejemplo `1920x1080`, que son ~8 MB por cuadro), un `PutImage` monolítico fallaría con error `BadLength`.
 
-En [`src/main.rs`](file:///home/ciro/pulse-net/src/main.rs), la función `present_buffer_chunked` divide automáticamente el framebuffer en franjas horizontales de hasta 64 KB, garantizando compatibilidad con cualquier resolución o redimensionamiento.
+En [`src/main.rs`](../src/main.rs), la función `present_buffer_chunked` divide automáticamente el framebuffer en franjas horizontales de hasta 64 KB, garantizando compatibilidad con cualquier resolución o redimensionamiento.
 
 ---
 
@@ -40,8 +40,9 @@ En [`src/main.rs`](file:///home/ciro/pulse-net/src/main.rs), la función `presen
 
 | Archivo | Responsabilidad |
 | :--- | :--- |
-| [`Cargo.toml`](file:///home/ciro/pulse-net/Cargo.toml) | Configuración de dependencias mínimas, binarios `pulse-net` y `pnet`, y perfil `release` con `lto = true`, `strip = true` y `panic = "abort"`. |
-| [`src/main.rs`](file:///home/ciro/pulse-net/src/main.rs) | Parseo de CLI, detección multi-call (`pulse-net`, `pnet`, `*-minimal`), creación de ventana X11, bucle de eventos de bajo consumo y atajos de teclado. |
-| [`src/bin/pnet.rs`](file:///home/ciro/pulse-net/src/bin/pnet.rs) | Entrypoint directo para el alias de comando ultracorto `pnet`. |
-| [`src/collector.rs`](file:///home/ciro/pulse-net/src/collector.rs) | Lectura sin subprocesos de `/proc/net/dev` (1 Hz) y consulta de velocidad negociada/Duplex (cada 3 s). |
-| [`src/renderer.rs`](file:///home/ciro/pulse-net/src/renderer.rs) | Motor de dibujo `PulseNetRenderer` (`growright`, grilla porcentual fija, área RX verde, línea TX azul, curva Half-Duplex y tabla `Máx/Prom/Actual`). |
+| [`Cargo.toml`](../Cargo.toml) | Configuración de dependencias mínimas, binarios `pulse-net` y `pnet`, y perfil `release` con `lto = true`, `strip = true` y `panic = "abort"`. |
+| [`src/main.rs`](../src/main.rs) | Parseo de CLI, detección multi-call (`pulse-net`, `pnet`, `*-minimal`), creación de ventana X11, bucle de eventos (polling cada 30 ms, muestreo cada 1 s) y atajos de teclado por KeySym. |
+| [`src/bin/pnet.rs`](../src/bin/pnet.rs) | Entrypoint directo para el alias de comando ultracorto `pnet`. |
+| [`src/icon.rs`](../src/icon.rs) | Datos de ícono ARGB32 (32×32 y 48×48) embebidos para `_NET_WM_ICON`. |
+| [`src/collector.rs`](../src/collector.rs) | Lectura directa de `/proc/net/dev` (1 Hz) y `sysfs`, más consultas periódicas vía `iw` (Wi-Fi), `ip` (mapeo IP→interfaz) y `ss` (cajón de sockets). |
+| [`src/renderer.rs`](../src/renderer.rs) | Motor de dibujo `PulseNetRenderer` (`growright`, grilla porcentual fija, área RX verde, línea TX azul, estilo `wmnet`, curva Half-Duplex y tabla `Máx/Prom/Actual`). |

@@ -141,29 +141,37 @@ pnet --classic --all
 
 ### Requisitos
 * **Sistema:** Linux con servidor X11 o XWayland.
+* **Fuente TrueType monoespaciada:** Requerida para renderizar texto (`DejaVu Sans Mono`, `Liberation Mono` o cualquier fuente devuelta por `fc-match monospace`). Si no hay ninguna instalada, la ventana abre pero sin texto.
 * **Opcionales en tiempo de ejecución:**
   * `iw` (para consultar el bitrate PHY negociado en interfaces Wi-Fi vía `nl80211`).
-  * `ss` del paquete `iproute2` (para el cajón de procesos y sockets top con la tecla `P`).
+  * `ip` y `ss` del paquete `iproute2` (para el cajón de procesos y sockets activos con la tecla `P`, filtrado por interfaz).
 
 ### Compilación e Instalación
 ```bash
 cargo build --release
 ```
 
-Esto genera dos binarios nativos optimizados (`lto`, `strip`, `panic = "abort"`, ~970 KB cada uno) en `target/release/`:
+Esto genera dos binarios nativos optimizados (`lto`, `strip`, `panic = "abort"`, ~1,0 MB cada uno) en `target/release/`:
 * `target/release/pulse-net`
 * `target/release/pnet`
 
 Para instalarlos en `~/.local/bin/` junto con los alias minimalistas:
 ```bash
-cp target/release/pulse-net target/release/pnet ~/.local/bin/
+install -m 755 target/release/pulse-net target/release/pnet ~/.local/bin/
 ln -sf ~/.local/bin/pulse-net ~/.local/bin/pulse-net-minimal
 ln -sf ~/.local/bin/pulse-net ~/.local/bin/pnet-min
 ```
 
 ### Íconos e Integración de Escritorio
-* **Activos oficiales:** Ícono vectorial en [`assets/pulse-net.svg`](assets/pulse-net.svg) y versión raster 128×128 en [`assets/pulse-net.png`](assets/pulse-net.png), instalados en el tema de usuario `~/.local/share/icons/hicolor/` (`scalable`, `16x16`, `32x32`, `48x48`, `64x64`, `128x128`).
-* **Integración nativa X11:** El binario embebe los píxeles ARGB32 (32×32 y 48×48) en [`src/icon.rs`](src/icon.rs) y declara `_NET_WM_ICON` y `WM_CLASS=pulse-net`, garantizando que GNOME Shell, el Dock y Alt-Tab muestren el ícono nativo y lo emparejen con `~/.local/share/applications/pulse-net.desktop` incluso cuando se lanza desde terminal.
+* **Activos incluidos en el repositorio:** Ícono vectorial en [`assets/pulse-net.svg`](assets/pulse-net.svg), versión raster 128×128 en [`assets/pulse-net.png`](assets/pulse-net.png) y lanzador de escritorio en [`assets/pulse-net.desktop`](assets/pulse-net.desktop).
+* **Instalación en el escritorio del usuario:**
+  ```bash
+  install -Dm 644 assets/pulse-net.svg ~/.local/share/icons/hicolor/scalable/apps/pulse-net.svg
+  install -Dm 644 assets/pulse-net.png ~/.local/share/icons/hicolor/128x128/apps/pulse-net.png
+  install -Dm 644 assets/pulse-net.desktop ~/.local/share/applications/pulse-net.desktop
+  gtk-update-icon-cache -f ~/.local/share/icons/hicolor/ 2>/dev/null || true
+  ```
+* **Integración nativa X11:** El binario embebe los píxeles ARGB32 (32×32 y 48×48) en [`src/icon.rs`](src/icon.rs) y declara `_NET_WM_ICON` y `WM_CLASS=pulse-net`, garantizando que GNOME Shell, el Dock y Alt-Tab muestren el ícono nativo y lo emparejen con `pulse-net.desktop` incluso cuando se lanza desde terminal.
 
 ---
 

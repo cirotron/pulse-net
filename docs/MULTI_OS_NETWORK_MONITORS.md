@@ -61,7 +61,7 @@ kstat_t *ksp = kstat_lookup(kc, "link", 0, "e1000g0");
 kstat_read(kc, ksp, NULL);
 ```
 
-Cada interfaz física (controladores `hme`, `qfe`, `bge`, `e1000g`, `ixgbe`) reportaba contadores atómicos en nanosegundos (`hrtime_t`) y acumuladores de 64 bits:
+Cada interfaz física (controladores `hme`, `qfe`, `bge`, `e1000g`, `ixgbe`) exponía una estructura `kstat_t` con marca de tiempo `ks_snaptime` de resolución en nanosegundos (`hrtime_t`) y acumuladores enteros de 64 y 32 bits:
 * `rbytes64` y `obytes64`: Octetos transmitidos y recibidos.
 * `ipackets64` y `opackets64`: Paquetes transmitidos y recibidos.
 * `ierrors` y `oerrors`: Errores de checksum, desbordes de anillo FIFO y pérdidas físicas.
@@ -101,14 +101,14 @@ Por esa razón de ingeniería 802.11 (y no por un umbral definido por `nicstat`)
 
 ---
 
-## Parte III: NeXTSTEP y macOS: AppIcons, Mini-Desklets y la API `if_data64`
+## Parte III: NeXTSTEP y macOS: AppIcons y la API `if_data64`
 
 ### 5. El Concepto de AppIcon Activo en NeXTSTEP
 
-En el sistema operativo **NeXTSTEP** (y continuado en el entorno de escritorio **WindowMaker** de NeXT/OPENSTEP):
+En el sistema operativo **NeXTSTEP** (y emulado en el gestor de ventanas libre **Window Maker** del proyecto GNU):
 * Toda aplicación en ejecución disponía de un icono de dock llamado **AppIcon** ($48 \times 48$ o $64 \times 64$ píxeles).
 * La arquitectura de NeXTSTEP permitía que el propio proceso dibujara dinámicamente sobre la ventana de su AppIcon sin necesidad de mantener la ventana principal abierta en pantalla.
-* Los monitores de red pioneros de NeXTSTEP introdujeron el concepto de **Mini-Desklet**: un monitor de alta densidad informativa donde un sparkline diminuto, dos LEDs de color y una cifra numérica permitían supervisar el enlace ocupando un espacio mínimo en el escritorio.
+* En **`pulse-net`**, nuestro modo compacto **"Mini-Desklet"** ($270 \times 125$ px flotante con sparkline, LEDs y cifras actuales) se inspira directamente en esa filosofía de los AppIcons activos de NeXTSTEP y los dockapps de Window Maker.
 
 ---
 
@@ -136,21 +136,21 @@ Si bien `Activity Monitor` de macOS no implementa un *peak hold* de 3 segundos e
 
 ### 7. La Arquitectura de Red en OS/2 Warp (Warp 3, Warp 4 y Warp Server)
 
-En OS/2 Warp, la arquitectura de red combinaba el stack TCP/IP de 32 bits de IBM con controladores **NDIS** (*Network Driver Interface Specification*, estándar co-desarrollado por 3Com e IBM en 1989):
+En OS/2 Warp, la arquitectura de red combinaba el stack TCP/IP de 32 bits de IBM con controladores **NDIS** (*Network Driver Interface Specification*, estándar co-desarrollado por **3Com y Microsoft** en 1989 y adoptado también por IBM en OS/2):
 * Los controladores NDIS MAC mantenían estadísticas operativas en memoria accesibles mediante llamadas de control de E/S (`DosDevIOCtl`) o la interfaz de sockets BSD de OS/2 (`SIOCGIFSTATS`).
 * En cuanto al nombre de nuestra familia (**Suite Pulse**), rinde homenaje al clásico **`PULSE.EXE`** de OS/2 (`\OS2\APPS\PULSE.EXE`, junto con `Pulse` de BeOS): **`PULSE.EXE` era exclusivamente un monitor gráfico de uso de CPU** en Presentation Manager, valorado por su huella mínima y actualización en tiempo real.
 * Los **LEDs de tráfico RX/TX** incorporados en `pulse-net` no provienen de `PULSE.EXE`, sino de los indicadores físicos de actividad de las placas de red/módems y de los íconos parpadeantes de bandeja de Windows 95/98 (y utilidades X11 como `tleds`/`wmnet`).
 
 ---
 
-## Parte V: BeOS y Haiku: BONE y Replicants de Escritorio
+## Parte V: BeOS y Haiku: BONE, `BNetworkRoster` y Replicants de Escritorio
 
-### 8. La Arquitectura Orientada a Medios de BeOS y sus Replicants
+### 8. La Arquitectura Orientada a Medios de BeOS / Haiku y sus Replicants
 
-**BeOS** (creado por Jean-Louis Gassée en Be Inc.) fue diseñado desde el inicio para multiprocesamiento simétrico y aplicaciones de tiempo real de alta tasa de datos:
-* Con el stack de red **BONE** (*BeOS Official Networking Environment*), cada interfaz de red se gestionaba a través de `libnetapi.so` con la clase `BNetworkRoster`.
-* **Replicants (`BShelf` / `BView`):** La característica más innovadora de la GUI de BeOS era que cualquier componente visual derivado de `BView` que implementara el protocolo de archivado (`B_ARCHIVED`) podía ser arrastrado desde la ventana de la aplicación directamente sobre el escritorio (*Tracker*) o hacia la barra de tareas (*Deskbar*).
-* Esto permitía que el usuario "arrancara" el gráfico de red de la ventana de configuración y lo dejara flotando de manera autónoma como un widget interactivo permanente, actualizándose a 1 Hz sin la sobrecarga de un marco de ventana tradicional.
+**BeOS** (creado por Jean-Louis Gassée en Be Inc.) y su sucesor de código abierto **Haiku** fueron diseñados para multiprocesamiento simétrico y baja latencia:
+* En BeOS, el stack de red evolucionó hacia **BONE** (*BeOS Official Networking Environment*); posteriormente **Haiku** incorporó la API de alto nivel `BNetworkRoster` en su *NetworkKit* (`libbnetapi.so`) para enumerar y consultar interfaces de red.
+* **Replicants (`BShelf` / `BView` / `BArchivable`):** Una característica emblemática de la GUI de BeOS y Haiku es que cualquier componente visual derivado de `BView` que implemente la interfaz **`BArchivable`** (`Archive()` / `Instantiate()`) puede arrastrarse desde su ventana directamente sobre el escritorio (*Tracker*) o la barra de tareas (*Deskbar*).
+* Esto permitía dejar un monitor flotando de forma autónoma sobre el escritorio como un widget permanente sin marco de ventana tradicional.
 
 ---
 
@@ -159,7 +159,7 @@ En OS/2 Warp, la arquitectura de red combinaba el stack TCP/IP de 32 bits de IBM
 ### 9. La Ingeniería de Telemetría de SGI: Performance Co-Pilot (PCP)
 
 En las estaciones de trabajo visuales de **Silicon Graphics (SGI)** bajo **IRIX 6.x**, el monitoreo de recursos del sistema se diseñó para infraestructuras de simulación gráfica, renderizado cinematográfico y supercómputo mediante el framework **PCP (Performance Co-Pilot)**:
-* El demonio colector `pmda` (*Performance Metrics Domain Agent*) exponía el dominio de red:
+* El demonio colector central **`pmcd`** (*Performance Metrics Collector Daemon*) coordinaba a los distintos agentes de dominio **`pmda`** (*Performance Metrics Domain Agents*), que exponían métricas de red como:
   * `network.interface.in.bytes`
   * `network.interface.out.bytes`
   * `network.interface.total.packets`
@@ -167,41 +167,38 @@ En las estaciones de trabajo visuales de **Silicon Graphics (SGI)** bajo **IRIX 
 
 ```mermaid
 flowchart TD
-    A["Kernel IRIX / Linux /proc"] --> B["pmda-network (PCP Agent)"]
-    B --> C["pmchart (Lienzo 2D/3D)"]
-    C --> D["Time-Freeze (Modo Pausa)"]
+    A["Kernel IRIX / Linux /proc"] --> B["pmcd + pmda-network (PCP)"]
+    B --> C["pmchart (Visualizador)"]
+    C --> D["Pausa / Inspección Histórica"]
     D --> E["Cursor Crosshair + Tooltip"]
-    C --> F["Peak Hold de Ráfagas"]
 ```
 
-#### 9.1. La Técnica de Congelamiento Temporal (*Time-Freeze*) y Cursor Crosshair
-La herramienta gráfica estrella de SGI, **`pmchart`**, introdujo dos conceptos de instrumentación de laboratorio que cambiaron la forma de diagnosticar redes:
-1. **Pausa Instantánea sin Pérdida de Contexto (*Time-Freeze*):** Presionando la barra espaciadora, el avance temporal del osciloscopio se congela en seco. La aplicación retiene en un buffer circular en memoria las últimas $N$ muestras (por ejemplo, 300 segundos = 5 minutos).
-2. **Mira de Precisión (*Crosshair Inspection Tooltip*):** Al mover el puntero del mouse sobre el área de trazado congelada, una línea vertical de mira sigue el cursor de forma continua, proyectando un cuadro flotante (*tooltip*) que expone los datos históricos exactos de ese segundo preciso:
-   * Tiempo relativo al presente (ej. `-1m 24s`).
+#### 9.1. Congelamiento Temporal (*Time-Freeze*) e Inspección con Cursor Crosshair
+Inspirándonos en el flujo de inspección histórica de herramientas de telemetría como **`pmchart`** (que permite pausar/recorrer archivos de métricas y leer valores puntuales):
+1. **Pausa Instantánea mediante Snapshot (*Time-Freeze*):** En `pulse-net`, presionar la barra espaciadora toma una instantánea (*snapshot*) del buffer circular de las últimas 300 muestras (5 minutos) y congela la pantalla mientras el colector sigue muestreando en segundo plano.
+2. **Mira de Precisión (*Crosshair Inspection Tooltip*):** Al mover el puntero del mouse sobre el área de trazado congelada, una línea vertical de mira sigue el cursor proyectando un cuadro flotante (*tooltip*) con:
+   * Tiempo relativo al presente (`Ahora` o `Hace Ns`).
    * Tasa exacta de descarga (`RX`) y subida (`TX`) en bits por segundo formateados.
-   * Porcentaje de saturación del canal físico alcanzado en ese instante.
+   * Porcentaje de ocupación del techo configurado en ese instante.
 
 ---
 
-## Parte VII: La Evolución en Windows (de Windows 95/NT a Windows 11)
+## Parte VII: La Evolución en Windows (de Windows 95/98/NT a Windows 11)
 
-### 10. De los Monitores Parpadeantes de Windows 95 al Resource Monitor de Windows 7
+### 10. De los Monitores Parpadeantes de Bandeja al Resource Monitor de Windows 7
 
-#### 10.1. Windows 95 / 98 / NT / 2000 / XP: Los LEDs de Bandeja y NDIS
-Desde la aparición del paquete de actualización de red en Windows 95 OSR2 y Windows 98, el área de notificación de la barra de tareas (*System Tray*) incorporó el clásico icono de dos pequeñas pantallas de computadora:
-* La pantalla izquierda se iluminaba en verde cuando entraban paquetes (`RX`).
-* La pantalla derecha se iluminaba en verde cuando salían paquetes (`TX`).
-* En el kernel, la API **`IP Helper` (`iphlpapi.dll`)** exportaba la tabla `MIB_IFTABLE`:
+#### 10.1. Windows 95 / 98 / NT / 2000 / XP: Ícono de Bandeja e IP Helper (`iphlpapi.dll`)
+Desde los días de acceso telefónico y LAN en Windows 95/98/2000/XP, el área de notificación de la barra de tareas (*System Tray*) incorporó el clásico ícono de dos pequeños monitores que parpadeaban al enviar y recibir paquetes (ofreciendo un indicador visual periférico equivalente a los LEDs físicos de un módem o placa de red).
+* A partir de **Windows 98** y **Windows NT 4.0 SP4**, Microsoft expuso la API de **modo usuario** **`IP Helper` (`iphlpapi.dll`)**, que consultaba la tabla `MIB_IFTABLE`:
   * `GetIfTable()` / `GetIfEntry()` devolvían la estructura `MIB_IFROW`:
     * `dwInOctets` y `dwOutOctets`
     * `dwInUcastPkts` y `dwOutUcastPkts`
-    * `dwSpeed` (velocidad en bits/s negociada con el driver NDIS)
+    * `dwSpeed` (velocidad en bits/s reportada por el driver NDIS)
 
 #### 10.2. Windows 7: El Cajón de Procesos y Conexiones Top (`resmon.exe`)
 En Windows Vista y consolidado en Windows 7, Microsoft introdujo el **Monitor de recursos (`resmon.exe`)**. Su gran aporte conceptual fue terminar con el aislamiento entre métricas de tarjeta y métricas de procesos:
 * Cuando un usuario detecta que la red está al 100% de saturación, la pregunta inmediata es: *"¿Quién está transfiriendo datos?"*.
-* `resmon` implementó una vista en acordeón desplegable que correlacionaba los contadores de las tarjetas físicas con las tablas de sockets del kernel (`GetExtendedTcpTable` / `GetExtendedUdpTable`) y eventos ETW:
+* `resmon` implementó una vista en acordeón desplegable que correlacionaba los contadores de las tarjetas físicas con las tablas de sockets (`GetExtendedTcpTable` / `GetExtendedUdpTable`) y eventos ETW:
   * Lista los ejecutables (`firefox.exe`, `curl`, `rsync`), su `PID`, puertos locales y remotos, y los bytes por segundo transmitidos y recibidos por cada socket individual en tiempo real.
 
 #### 10.3. Windows 8, 10 y 11: Task Manager (`taskmgr.exe`)
@@ -211,15 +208,15 @@ En las versiones modernas de Windows:
 
 ---
 
-## Parte VIII: Síntesis de Ingeniería: Las 12 Ideas Maestras en `pulse-net` (`pnet`)
+## Parte VIII: Síntesis de Ingeniería: Las 12 Ideas en `pulse-net` (`pnet`)
 
-En el diseño y desarrollo de **`pulse-net`** (`pnet`), hemos sintetizado y unificado estas soluciones históricas en un motor gráfico de ultra-bajo consumo escrito en **Rust**:
+En el diseño y desarrollo de **`pulse-net`** (`pnet`), sintetizamos estas soluciones históricas en un motor gráfico de ultra-bajo consumo escrito en **Rust**:
 
 ```mermaid
 flowchart TD
-    subgraph "Recolección sin Subprocesos (src/collector.rs)"
-        A["/proc/net/dev (Kernel Linux - 1 Hz)"] --> C["NetworkCollector"]
-        B["sysfs (/sys/class/net) + nl80211 iw (3 s)"] --> C
+    subgraph "Recolección (src/collector.rs)"
+        A["/proc/net/dev (lectura directa - 1 Hz)"] --> C["NetworkCollector"]
+        B["sysfs + iw / ip (cada 3 s)"] --> C
         D["Sockets TCP/UDP (ss -tupn)"] --> C
     end
     subgraph "Modelo Físico y Matemático"
@@ -229,7 +226,7 @@ flowchart TD
     subgraph "Motor de Renderizado CPU 2D (src/renderer.rs)"
         E --> G["PulseNetRenderer (tiny-skia + ab_glyph)"]
         F --> G
-        G --> H["Lienzo X11 (x11rb chunked)"]
+        G --> H["Lienzo X11 (PutImage por franjas con x11rb)"]
     end
 ```
 
@@ -238,16 +235,16 @@ flowchart TD
 | # | Concepto Original | Origen Histórico / Referencia | Implementación en `pulse-net` (`pnet`) | Control / Atajo |
 | :---: | :--- | :--- | :--- | :---: |
 | **1** | **Escala Fija al 100% del Vínculo (`Unscaled`)** | **MRTG (Tobi Oetiker, 1995)** | El tope vertical representa permanentemente la capacidad física negociada del enlace o el ancho contratado al ISP. RX se dibuja como un área sólida verde esmeralda y TX como una línea azul de contorno con tabla `Máx/Prom/Actual`. | Tecla **`U`** (Modos de Escala) |
-| **2** | **Gráfico Simétrico Opuesto (`wmnet` style)** | **Jesse B. Off, `wmnet` (X11 / Window Maker)** | RX (bajada) crece desde el techo hacia abajo y TX (subida) crece desde el suelo hacia arriba, convergiendo en el centro horizontal sin solapamiento cromático. Permite lectura inmediata de asimetrías de enlace. | Tecla **`O`** (Alternar Opuesto) |
+| **2** | **Gráfico Simétrico Opuesto (`wmnet` style)** | **Jesse B. Off, `wmnet` (X11 / Window Maker)** | RX (bajada) ocupa la mitad superior desde el techo hacia el centro y TX (subida) ocupa la mitad inferior desde el suelo hacia el centro, sin superponerse jamás. Permite lectura inmediata de asimetrías de enlace. | Tecla **`O`** (Alternar Opuesto) |
 | **3** | **LEDs de Tráfico Parpadeantes** | **Windows 95/98 (bandeja de red) & `tleds` / hardware NIC** | Indicadores luminosos en la cabecera (`● RX` verde y `● TX` azul) que se encienden con halo de resplandor cuando hay actividad de paquetes o tráfico en el último segundo. | Visible en cabecera de interfaz |
 | **4** | **Línea de Retención de Pico (*Peak Hold Line*)** | **Vúmetros clásicos & NeXTSTEP/OS X `CPU Monitor` (3 s propios)** | Marcador horizontal sobre la cresta de la curva que retiene el pico máximo alcanzado durante 3 segundos antes de descender suavemente, visibilizando micro-ráfagas UDP/TCP. | Automático en modo completo |
 | **5** | **Alerta Visual de Saturación / Contención Wi-Fi** | **Modelo de utilización de `nicstat` + heurística 802.11 (~65% PHY)** | Supervisa el umbral de alerta (>65% en Half-Duplex Wi-Fi CSMA/CA o >90% en Ethernet). Ante carga alta, resalta el borde de la tarjeta con una advertencia ámbar/roja. | Automático en alta carga |
 | **6** | **Modo "Mini-Desklet" Flotante (*Always-on-Top*)** | **NeXTSTEP AppIcon & BeOS Replicant** | Colapsa la ventana a una baldosa ultracompacta ($270 \times 125$ px) con bandera de ventana flotante (`_NET_WM_STATE_ABOVE`), mostrando un sparkline de alta densidad y LEDs para anclar en una esquina. | Tecla **`M`** o **`D`** |
-| **7** | **Pausa Temporal (*Time-Freeze*) y Cursor Crosshair** | **SGI IRIX PCP (`pmchart`)** | Congela el osciloscopio mediante un snapshot permitiendo deslizar una línea vertical de mira sobre las últimas 300 muestras, mostrando tiempo transcurrido (`Hace Xs`), velocidad exacta en bps y porcentaje de uso. | Tecla **`Espacio`** |
+| **7** | **Pausa Temporal (*Time-Freeze*) y Cursor Crosshair** | **Inspirado en SGI IRIX PCP (`pmchart`)** | Congela el osciloscopio mediante un snapshot permitiendo deslizar una línea vertical de mira sobre las últimas 300 muestras, mostrando tiempo transcurrido (`Ahora` / `Hace Ns`), velocidad exacta en bps y porcentaje de uso. | Tecla **`Espacio`** |
 | **8** | **Escala Logarítmica $\log_{10}$ para Rango Dinámico** | **BSD `bmon` & `systat -ifstat`** | Mapeo logarítmico del eje Y con guías en 1 Kbps, 10 Kbps, 100 Kbps, 1 Mbps, 10 Mbps, 100 Mbps y 1 Gbps, haciendo visibles pings y paquetes SSH junto a descargas de 500 Mbps. | Tecla **`L`** (Logarítmica) |
-| **9** | **Cajón Desplegable de Procesos y Conexiones Activas** | **Windows Resource Monitor (`resmon.exe`, Win7)** | Panel inferior desplegable que consulta sockets activos vía `ss -tupn`, listando procesos (`PID`, ejecutable), puertos locales y destinos remotos. | Tecla **`P`** (Procesos) |
+| **9** | **Cajón Desplegable de Procesos y Conexiones Activas** | **Windows Resource Monitor (`resmon.exe`, Win7)** | Panel inferior desplegable que consulta sockets activos vía `ss -tupn` (mapeados por interfaz vía `ip`), ordenándolos por `ESTAB` y cola activa (`Recv-Q + Send-Q`) y filtrándolos por interfaz al aislar una placa. | Tecla **`P`** (Procesos) |
 | **10** | **Modelo Físico Half-Duplex vs. Full-Duplex** | **Solaris DLPI & `nicstat`** | En Wi-Fi grafica la tercera curva punteada amarilla de ocupación total de aire ($\text{RX} + \text{TX}$), mientras que en Ethernet grafica canales independientes sin penalización. | Tecla **`H`** (Curva Half-Duplex) |
-| **11** | **Selector Interactivo de Escala Fija / ISP** | **MRTG `MaxBytes` interactivo** | Clic izquierdo o rueda del mouse sobre el eje Y para alternar entre el 100% de la capacidad física negociada (PHY), techo Goodput (65%), o anchos de banda de ISP (50, 100, 300, 500, 1000 Mbps) o valor manual. | Clic / Rueda en el Eje Y |
+| **11** | **Selector Interactivo de Escala Fija / ISP** | **MRTG `MaxBytes` interactivo** | Clic izquierdo o rueda del mouse sobre el eje Y para alternar entre el 100% de la capacidad física negociada (PHY), techo Goodput (65%), los 7 presets ISP (`50`, `100`, `200`, `300`, `500`, `600`, `1000 Mbps`), Auto-Escala o valor manual por teclado. | Clic / Rueda en el Eje Y |
 | **12** | **Aislamiento de Interfaz por Doble Clic** | **SGI `gr_osview` & NeXTSTEP Windowing** | Doble clic sobre el gráfico de cualquier interfaz aísla esa placa achicando automáticamente la ventana X11 al alto exacto de una tarjeta, o restaura todas las interfaces activas apiladas. | **Doble Clic** en el gráfico |
 
 ---
@@ -256,5 +253,5 @@ flowchart TD
 
 Al igual que en **`pulse-cpu`**, `pulse-net` descarta deliberadamente los frameworks GUI basados en GPU 3D (`egui`, `iced`, `wgpu`, `Qt/OpenGL`):
 1. **Consumo de Memoria:** Un monitor 3D con Vulkan/OpenGL asigna entre 60 MB y 120 MB de memoria RAM sólo para inicializar los drivers de Mesa/LLVMpipe y el pipeline de shaders. `pulse-net` opera en **~8 a 12 MB de memoria RAM RSS**.
-2. **Consumo de CPU:** El bucle de eventos utiliza selectores de tiempo que duermen el proceso el 99.9% del tiempo, despertando exactamente 1 vez por segundo.
-3. **Renderizado SIMD en CPU:** La rasterización de áreas y líneas mediante `tiny-skia` con extensiones vectoriales AVX2/NEON toma menos de **0.4 milisegundos por cuadro**, transfiriéndose a X11 mediante `PutImage` por franjas (`present_buffer_chunked`) con `x11rb`.
+2. **Consumo de CPU:** El bucle de eventos sondea eventos X11 con `thread::sleep(30 ms)` (~33 Hz para mantener respuesta inmediata al mouse y teclado) y solo muestrea `/proc/net/dev` y redibuja el lienzo **1 vez por segundo** (o ante interacción del usuario).
+3. **Renderizado SIMD en CPU:** La rasterización de áreas y líneas mediante `tiny-skia` con instrucciones SIMD (SSE2 por defecto en `x86_64`, o AVX2/NEON al compilar con `-C target-cpu=...` / ARM64) toma menos de **0.4 milisegundos por cuadro**, transfiriéndose a X11 mediante `PutImage` por franjas (`present_buffer_chunked`) con `x11rb`.

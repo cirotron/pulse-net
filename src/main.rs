@@ -46,21 +46,21 @@ OPCIONES:
     --minimal          Iniciar en modo minimalista puro (sin LEDs, peak hold ni chiches)
     -a, --all          Mostrar todas las interfaces de red (incluyendo inactivas)
     -i, --isp <MBPS>   Iniciar con escala fija al ancho de banda ISP en Mbps (ej. --isp 300)
-    -c, --classic      Iniciar con el tema claro clásico
-    -g, --goodput      Iniciar con el 100% fijado al Goodput efectivo CSMA/CA (65% PHY)
-    -z, --autoscale    Iniciar en modo Auto-Escala
-    -o, --opuesto      Iniciar con gráfico simétrico opuesto (wmnet style)
-    -l, --log          Iniciar en modo de escala logarítmica (log₁₀)
-    -m, --mini         Iniciar en modo Mini-Desklet compacto flotante
-    -p, --proc         Iniciar con el cajón de procesos y sockets top abierto
-    -h, --help         Mostrar esta ayuda
+    -c, --classic, --light     Iniciar con el tema claro clásico
+    -g, --goodput              Iniciar con el 100% fijado al Goodput efectivo CSMA/CA (65% PHY)
+    -z, --autoscale            Iniciar en modo Auto-Escala
+    -o, --opuesto, --wmnet     Iniciar con gráfico simétrico opuesto (wmnet style)
+    -l, --log                  Iniciar en modo de escala logarítmica (log₁₀)
+    -m, --mini, --desklet      Iniciar en modo Mini-Desklet compacto flotante
+    -p, --proc                 Iniciar con el cajón de procesos y sockets top abierto
+    -h, --help                 Mostrar esta ayuda
 
 INTERACCIÓN CON EL MOUSE:
     Doble Clic en un Gráfico  Mostrar únicamente ese gráfico (achicando la ventana) o volver a mostrar todos
     Clic Izquierdo en Eje Y   Abrir selector de escala (Vínculo PHY, 65%, ISP 50..1000 Mbps o manual)
     Clic Derecho en Eje Y     Pasar rápidamente al siguiente preset de escala
     Rueda del Mouse en Eje Y  Subir / bajar entre las escalas predefinidas
-    Hover en Modo Pausa       Mover el cursor de mira (Crosshair) con tooltip de fecha y velocidades
+    Hover en Modo Pausa       Mover el cursor de mira (Crosshair) con tooltip de tiempo relativo y velocidades
 
 ATAJOS DE TECLADO EN LA VENTANA:
     Espacio            Pausar / Congelar el tiempo (Time-Freeze) y explorar el historial con el mouse
