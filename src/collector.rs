@@ -90,23 +90,41 @@ impl ScaleMode {
     ];
 
     pub fn next(self) -> Self {
-        let idx = Self::PRESETS
-            .iter()
-            .position(|&m| m.approx_eq(self))
-            .unwrap_or(0);
-        Self::PRESETS[(idx + 1) % Self::PRESETS.len()]
+        if let Some(idx) = Self::PRESETS.iter().position(|&m| m.approx_eq(self)) {
+            return Self::PRESETS[(idx + 1) % Self::PRESETS.len()];
+        }
+        if let ScaleMode::FixedMbps(val) = self {
+            for &preset in Self::PRESETS {
+                if let ScaleMode::FixedMbps(p) = preset {
+                    if p > val {
+                        return preset;
+                    }
+                }
+            }
+            return ScaleMode::AutoScale;
+        }
+        Self::PRESETS[0]
     }
 
     pub fn prev(self) -> Self {
-        let idx = Self::PRESETS
-            .iter()
-            .position(|&m| m.approx_eq(self))
-            .unwrap_or(0);
-        if idx == 0 {
-            Self::PRESETS[Self::PRESETS.len() - 1]
-        } else {
-            Self::PRESETS[idx - 1]
+        if let Some(idx) = Self::PRESETS.iter().position(|&m| m.approx_eq(self)) {
+            return if idx == 0 {
+                Self::PRESETS[Self::PRESETS.len() - 1]
+            } else {
+                Self::PRESETS[idx - 1]
+            };
         }
+        if let ScaleMode::FixedMbps(val) = self {
+            for &preset in Self::PRESETS.iter().rev() {
+                if let ScaleMode::FixedMbps(p) = preset {
+                    if p < val {
+                        return preset;
+                    }
+                }
+            }
+            return ScaleMode::UnscaledGoodput65;
+        }
+        Self::PRESETS[Self::PRESETS.len() - 1]
     }
 
     pub fn approx_eq(self, other: Self) -> bool {
@@ -343,7 +361,6 @@ impl NetworkCollector {
             tick_counter: 0,
         };
         collector.sample();
-        collector.refresh_link_negotiation();
         collector
     }
 
@@ -533,7 +550,9 @@ impl NetworkCollector {
     }
 
     pub fn refresh_link_negotiation(&mut self) {
-        self.refresh_ip_map();
+        if self.show_top_processes {
+            self.refresh_ip_map();
+        }
         let mut primary_phy_bps: Option<f64> = None;
 
         for iface in self.interfaces.values_mut() {
@@ -580,13 +599,15 @@ impl NetworkCollector {
                                 }
                             }
                         }
-                        let negotiated_mbps = tx_mbps.max(rx_mbps).max(10.0);
-                        iface.tx_phy_mbps = if tx_mbps > 0.0 { tx_mbps } else { negotiated_mbps };
-                        iface.rx_phy_mbps = if rx_mbps > 0.0 { rx_mbps } else { negotiated_mbps };
-                        iface.negotiated_bps = negotiated_mbps * 1_000_000.0;
-                        primary_phy_bps = Some(
-                            primary_phy_bps.map_or(iface.negotiated_bps, |p| p.max(iface.negotiated_bps)),
-                        );
+                        let negotiated_mbps = tx_mbps.max(rx_mbps);
+                        if negotiated_mbps > 0.0 {
+                            iface.tx_phy_mbps = if tx_mbps > 0.0 { tx_mbps } else { negotiated_mbps };
+                            iface.rx_phy_mbps = if rx_mbps > 0.0 { rx_mbps } else { negotiated_mbps };
+                            iface.negotiated_bps = negotiated_mbps * 1_000_000.0;
+                            primary_phy_bps = Some(
+                                primary_phy_bps.map_or(iface.negotiated_bps, |p| p.max(iface.negotiated_bps)),
+                            );
+                        }
                     }
                 }
             } else {
@@ -604,12 +625,14 @@ impl NetworkCollector {
                         }
                     }
                 }
-                let dup_str = fs::read_to_string(format!("/sys/class/net/{}/duplex", iface.name))
-                    .unwrap_or_default();
-                match dup_str.trim() {
-                    "half" => iface.duplex = DuplexMode::HalfDuplexWired,
-                    "full" => iface.duplex = DuplexMode::FullDuplex,
-                    _ => {}
+                if iface.duplex != DuplexMode::Virtual {
+                    let dup_str = fs::read_to_string(format!("/sys/class/net/{}/duplex", iface.name))
+                        .unwrap_or_default();
+                    match dup_str.trim() {
+                        "half" => iface.duplex = DuplexMode::HalfDuplexWired,
+                        "full" => iface.duplex = DuplexMode::FullDuplex,
+                        _ => {}
+                    }
                 }
             }
         }

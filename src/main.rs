@@ -152,7 +152,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 is_minimal_mode = true;
             }
             "-a" | "--all" => {
-                filter_mode = FilterMode::AllActive;
                 show_inactive = true;
             }
             "-c" | "--classic" | "--light" => {
@@ -207,7 +206,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let mut collector = NetworkCollector::new();
-    if start_with_proc {
+    if start_with_proc && !is_minimal_mode {
         collector.show_top_processes = true;
         collector.refresh_top_processes();
     }
@@ -232,7 +231,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 | EventMask::STRUCTURE_NOTIFY
                 | EventMask::KEY_PRESS
                 | EventMask::BUTTON_PRESS
-                | EventMask::POINTER_MOTION,
+                | EventMask::POINTER_MOTION
+                | EventMask::LEAVE_WINDOW,
         );
 
     conn.create_window(
@@ -250,12 +250,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
 
     let title = "Pulse-Net — Suite Pulse (Tráfico TX/RX)";
+    let ascii_title = "Pulse-Net - Suite Pulse (Trafico TX/RX)";
     conn.change_property8(
         PropMode::REPLACE,
         win_id,
         AtomEnum::WM_NAME,
         AtomEnum::STRING,
-        title.as_bytes(),
+        ascii_title.as_bytes(),
     )?;
 
     // Set WM_CLASS so desktop environments match this window with the .desktop file
@@ -325,6 +326,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut cur_w = init_w as u32;
     let mut cur_h = init_h as u32;
     let mut saved_normal_size = (880u32, ideal_window_height(initial_graphs, collector.show_top_processes));
+    let mut last_vis_count = initial_graphs;
     let mut needs_redraw = true;
     let mut last_tick = Instant::now();
 
@@ -365,6 +367,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Event::MotionNotify(ev) => {
                     if freeze_state.is_frozen {
                         freeze_state.hover_pos = Some((ev.event_x as f32, ev.event_y as f32));
+                        needs_redraw = true;
+                    }
+                }
+                Event::LeaveNotify(_) => {
+                    if freeze_state.hover_pos.take().is_some() {
                         needs_redraw = true;
                     }
                 }
@@ -511,7 +518,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                     if popup.is_open {
                         if let Some(digit) = keymap.digit_or_dot(ev.detail) {
-                            if popup.custom_input.len() < 8 {
+                            let duplicate_dot = digit == '.' && popup.custom_input.contains('.');
+                            if !duplicate_dot && popup.custom_input.len() < 8 {
                                 popup.custom_input.push(digit);
                                 needs_redraw = true;
                             }
@@ -524,13 +532,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 continue;
                             }
                             XK_RETURN | XK_KP_ENTER => {
-                                if let Ok(val) = popup.custom_input.trim().parse::<f64>() {
+                                let trimmed = popup.custom_input.trim();
+                                if trimmed.is_empty() {
+                                    popup.is_open = false;
+                                } else if let Ok(val) = trimmed.parse::<f64>() {
                                     if val.is_finite() && val > 0.0 {
                                         scale_mode = ScaleMode::FixedMbps(val);
+                                        popup.is_open = false;
+                                        popup.custom_input.clear();
+                                    } else {
+                                        popup.custom_input.clear();
                                     }
+                                } else {
+                                    popup.custom_input.clear();
                                 }
-                                popup.is_open = false;
-                                popup.custom_input.clear();
                                 needs_redraw = true;
                                 continue;
                             }
@@ -571,6 +586,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         XK_LOWER_M | XK_UPPER_M | XK_LOWER_D | XK_UPPER_D => {
                             is_mini_desklet = !is_mini_desklet;
                             if is_mini_desklet {
+                                popup.is_open = false;
+                                popup.custom_input.clear();
                                 saved_normal_size = (cur_w, cur_h);
                                 cur_w = MINI_DESKLET_WIDTH;
                                 cur_h = MINI_DESKLET_HEIGHT;
@@ -607,8 +624,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             conn.flush()?;
                             needs_redraw = true;
                         }
-                        // P: Cajón de procesos top
+                        // P: Cajón de procesos top (deshabilitado en modo minimal)
                         XK_LOWER_P | XK_UPPER_P => {
+                            if is_minimal_mode {
+                                continue;
+                            }
                             collector.show_top_processes = !collector.show_top_processes;
                             if collector.show_top_processes {
                                 collector.refresh_top_processes();
@@ -788,6 +808,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             };
+
+            let vis_count = selected.len().max(1);
+            if vis_count != last_vis_count {
+                last_vis_count = vis_count;
+                if is_mini_desklet {
+                    saved_normal_size.1 =
+                        ideal_window_height(vis_count, collector.show_top_processes);
+                } else {
+                    resize_window_to_fit(
+                        &conn,
+                        win_id,
+                        cur_w,
+                        &mut cur_h,
+                        &mut renderer,
+                        vis_count,
+                        collector.show_top_processes,
+                    )?;
+                    saved_normal_size = (cur_w, cur_h);
+                }
+            }
 
             renderer.render(
                 &selected,

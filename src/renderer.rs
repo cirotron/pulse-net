@@ -1,4 +1,4 @@
-use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
+use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
 use std::fs;
 use std::process::Command;
 use tiny_skia::{
@@ -211,7 +211,7 @@ impl Palette {
 pub type MrtgRenderer = PulseNetRenderer;
 
 pub struct PulseNetRenderer {
-    font_bytes: Vec<u8>,
+    font: Option<FontVec>,
     pub pixmap: Pixmap,
     pub x11_bgra_buf: Vec<u8>,
     pub yaxis_hitboxes: Vec<HitRect>,
@@ -223,11 +223,12 @@ pub struct PulseNetRenderer {
 impl PulseNetRenderer {
     pub fn new(width: u32, height: u32) -> Self {
         let font_bytes = Self::load_embedded_or_system_font();
+        let font = FontVec::try_from_vec(font_bytes).ok();
         let pixmap = Pixmap::new(width.max(1), height.max(1)).expect("Error al crear pixmap");
         let x11_bgra_buf = vec![0u8; (width as usize) * (height as usize) * 4];
 
         Self {
-            font_bytes,
+            font,
             pixmap,
             x11_bgra_buf,
             yaxis_hitboxes: Vec::new(),
@@ -317,7 +318,7 @@ impl PulseNetRenderer {
 
         if is_mini_desklet {
             if let Some(&first) = interfaces.first() {
-                self.render_mini_desklet(first, scale_mode, scale_type, &pal, style);
+                self.render_mini_desklet(first, scale_mode, scale_type, &pal, style, is_minimal);
             }
             self.sync_bgra_buffer();
             return;
@@ -328,12 +329,23 @@ impl PulseNetRenderer {
         self.stroke_line(0.0, TOP_BAR_HEIGHT, w, TOP_BAR_HEIGHT, pal.card_border, 1.0, false);
 
         if is_minimal {
+            let freeze_tag = if freeze_state.is_frozen {
+                " [|| CONGELADO]"
+            } else {
+                ""
+            };
             let header_left = format!(
-                "Pulse-Net (Minimal)  |  {}  |  Escala: {}",
+                "Pulse-Net (Minimal)  |  {}  |  Escala: {}{}",
                 filter_label,
-                scale_mode.label()
+                scale_mode.label(),
+                freeze_tag
             );
-            self.draw_text(&header_left, 10.0, 8.0, 13.0, pal.text_primary);
+            let left_col = if freeze_state.is_frozen {
+                pal.text_alert
+            } else {
+                pal.text_primary
+            };
+            self.draw_text(&header_left, 10.0, 8.0, 13.0, left_col);
 
             let header_right = format!(
                 "[Doble Clic] Solo 1/Todas  [Clic Eje Y] Escala  [H] Half-Duplex: {}  [T] Tema",
@@ -902,6 +914,7 @@ impl PulseNetRenderer {
         scale_type: ScaleType,
         pal: &Palette,
         style: GraphStyle,
+        is_minimal: bool,
     ) {
         let w = self.pixmap.width() as f32;
         let h = self.pixmap.height() as f32;
@@ -909,10 +922,15 @@ impl PulseNetRenderer {
         self.fill_rect(0.0, 0.0, w, h, pal.card_bg);
         self.stroke_rect(0.0, 0.0, w, h, pal.card_border, 1.5);
 
-        let rx_active = iface.rx_packets_delta > 0 || iface.history.back().map(|s| s.rx_bps).unwrap_or(0.0) > 1000.0;
-        let tx_active = iface.tx_packets_delta > 0 || iface.history.back().map(|s| s.tx_bps).unwrap_or(0.0) > 1000.0;
-        self.fill_led(12.0, 10.0, 3.5, if rx_active { pal.led_rx_on } else { pal.led_rx_off }, rx_active);
-        self.fill_led(22.0, 10.0, 3.5, if tx_active { pal.led_tx_on } else { pal.led_tx_off }, tx_active);
+        let head_x = if is_minimal {
+            8.0
+        } else {
+            let rx_active = iface.rx_packets_delta > 0 || iface.history.back().map(|s| s.rx_bps).unwrap_or(0.0) > 1000.0;
+            let tx_active = iface.tx_packets_delta > 0 || iface.history.back().map(|s| s.tx_bps).unwrap_or(0.0) > 1000.0;
+            self.fill_led(12.0, 10.0, 3.5, if rx_active { pal.led_rx_on } else { pal.led_rx_off }, rx_active);
+            self.fill_led(22.0, 10.0, 3.5, if tx_active { pal.led_tx_on } else { pal.led_tx_off }, tx_active);
+            32.0
+        };
 
         let head = if !iface.is_up {
             format!("{} (DOWN)", iface.name)
@@ -921,7 +939,7 @@ impl PulseNetRenderer {
         } else {
             iface.name.clone()
         };
-        self.draw_text(&head, 32.0, 4.0, 11.5, pal.text_primary);
+        self.draw_text(&head, head_x, 4.0, 11.5, pal.text_primary);
 
         let ceil_bps = iface.effective_ceiling_bps(scale_mode);
         let ceil_tag = format!("100%:{}", short_bps(ceil_bps));
@@ -1225,7 +1243,7 @@ impl PulseNetRenderer {
     }
 
     fn measure_text(&self, text: &str, px_size: f32) -> f32 {
-        let Ok(font) = FontRef::try_from_slice(&self.font_bytes) else {
+        let Some(font) = self.font.as_ref() else {
             return (text.chars().count() as f32) * (px_size * 0.55);
         };
         let scaled = font.as_scaled(PxScale::from(px_size));
@@ -1234,13 +1252,13 @@ impl PulseNetRenderer {
             if ch == '\u{FE0F}' {
                 continue;
             }
-            width += scaled.h_advance(scaled.glyph_id(ch));
+            width += scaled.h_advance(resolve_glyph_id(font, ch));
         }
         width
     }
 
     fn draw_text(&mut self, text: &str, x: f32, y: f32, px_size: f32, rgb: (u8, u8, u8)) {
-        let Ok(font) = FontRef::try_from_slice(&self.font_bytes) else {
+        let Some(font) = self.font.as_ref() else {
             return;
         };
         let scale = PxScale::from(px_size);
@@ -1256,7 +1274,7 @@ impl PulseNetRenderer {
             if ch == '\u{FE0F}' {
                 continue;
             }
-            let glyph_id = scaled.glyph_id(ch);
+            let glyph_id = resolve_glyph_id(font, ch);
             let glyph = glyph_id.with_scale_and_position(scale, ab_glyph::point(cursor_x, baseline_y));
             cursor_x += scaled.h_advance(glyph_id);
 
@@ -1327,4 +1345,23 @@ fn short_bps(bps: f64) -> String {
     } else {
         format!("{:.0}b", bps)
     }
+}
+
+fn resolve_glyph_id(font: &FontVec, ch: char) -> ab_glyph::GlyphId {
+    let gid = font.glyph_id(ch);
+    if gid.0 != 0 {
+        return gid;
+    }
+    let fallback = match ch {
+        '⚡' | '●' => '*',
+        '⚠' => '!',
+        '▾' | '↓' => 'v',
+        '▲' | '↑' => '^',
+        '━' | '┈' | '—' => '-',
+        '■' => '#',
+        '○' => 'o',
+        '…' => '.',
+        _ => return gid,
+    };
+    font.glyph_id(fallback)
 }
