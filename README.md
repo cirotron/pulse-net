@@ -40,26 +40,26 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
 3. **Gráfico Simétrico Opuesto (`wmnet` X11 style — Tecla `O`):**
    - En lugar de superponer RX y TX sobre el mismo suelo, RX (bajada) crece desde el techo de la ventana hacia abajo, y TX (subida) crece desde el suelo hacia arriba. Ambos se encuentran en el centro sin solaparse, permitiendo una lectura instantánea de asimetría o saturación.
 
-4. **LEDs de Tráfico Parpadeantes (Windows 95/98 / OS/2 `Pulse`):**
-   - Indicadores luminosos en la cabecera de cada tarjeta (`● RX` verde y `● TX` azul) con halo de brillo dinámico que titilan y cambian de intensidad según la tasa de paquetes y bytes del último segundo.
+4. **LEDs de Tráfico Parpadeantes (estilo Windows 95/98 / `tleds`):**
+   - Indicadores luminosos en la cabecera de cada tarjeta (`● RX` verde y `● TX` azul) con halo de resplandor que se encienden ante actividad de paquetes o tráfico en el último segundo.
 
-5. **Línea de Retención de Pico (*Peak Hold Line* de IRIX `pmchart`):**
-   - Marcadores de retención que memorizan el nivel máximo alcanzado durante 3 segundos antes de descender suavemente, haciendo visibles ráfagas rápidas de tráfico.
+5. **Línea de Retención de Pico (*Peak Hold Line*):**
+   - Marcadores de retención inspirados en vúmetros clásicos que memorizan el nivel máximo alcanzado durante 3 segundos antes de descender suavemente, haciendo visibles ráfagas rápidas de tráfico.
 
-6. **Alerta Visual de Saturación / Contención Wi-Fi (Solaris `nicstat` / IRIX):**
-   - Detección automática cuando el tráfico supera el umbral crítico (>65% en Wi-Fi CSMA/CA o >90% en Ethernet). La tarjeta resalta con borde y badge ámbar/rojo de advertencia de contención en el medio físico.
+6. **Alerta Visual de Saturación / Contención Wi-Fi (modelo `nicstat` + heurística 802.11):**
+   - Detección automática cuando el tráfico supera el umbral de alerta (>65% del PHY en Wi-Fi CSMA/CA o >90% en Ethernet). La tarjeta resalta con borde y badge ámbar/rojo de advertencia.
 
 7. **Modo "Mini-Desklet" Flotante (NeXTSTEP AppIcon / BeOS Replicant — Tecla `M` o `D`):**
    - La ventana se colapsa a una pequeña baldosa de 270×125 px, fija el estado *Always-on-Top* (`_NET_WM_STATE_ABOVE`) y presenta un sparkline de alta densidad con métricas instantáneas y LEDs, ideal para anclar en una esquina del monitor.
 
 8. **Pausa y Exploración de Historial (*Time-Freeze & Crosshair* de IRIX PCP — Tecla `Espacio`):**
-   - Pausa la animación gráfica. Al mover el mouse sobre el área de trazado, se despliega una línea vertical de mira (*crosshair*) con un tooltip que muestra la hora relativa (`-1m 24s`), la velocidad exacta en bits/s y el porcentaje de ocupación en ese segundo.
+   - Congela el gráfico mediante un snapshot. Al mover el mouse sobre el área de trazado, se despliega una línea vertical de mira (*crosshair*) con un tooltip que muestra el tiempo transcurrido (`Hace 84s`), la velocidad exacta en bits/s y el porcentaje de ocupación en ese segundo.
 
 9. **Escala Logarítmica Opcional (BSD `bmon` / `systat` — Tecla `L`):**
    - Mapeo matemático $\log_{10}$ con marcas de red en 1 Kbps, 10 Kbps, 100 Kbps, 1 Mbps, 10 Mbps, 100 Mbps y 1 Gbps, permitiendo visualizar simultáneamente micro-tráfico (SSH, DNS, pings) junto a descargas masivas de 500 Mbps.
 
-10. **Cajón de Procesos y Conexiones Top (Windows Resource Monitor `resmon` — Tecla `P`):**
-    - Panel inferior desplegable que consulta las conexiones activas (`ss -tupn`) y lista los ejecutables, PIDs, puertos locales y destinos remotos que están transfiriendo datos en esa interfaz.
+10. **Cajón de Procesos y Conexiones Activas (Windows Resource Monitor `resmon` — Tecla `P`):**
+    - Panel inferior desplegable que consulta sockets activos (`ss -tupn`) y lista los ejecutables, PIDs, puertos locales y destinos remotos.
 
 ---
 
