@@ -17,7 +17,7 @@ La mayoría de los frameworks GUI modernos en Rust (`iced`, `egui`/`eframe`, `be
 flowchart LR
     A["/proc/net/dev (Kernel RAM)"] -->|Cada 1s| B["NetworkCollector (src/collector.rs)"]
     C["sysfs + iw nl80211"] -->|Cada 3s| B
-    B -->|VecDeque 300 muestras| D["PulseNetRenderer (src/renderer.rs)"]
+    B -->|VecDeque 301 muestras| D["PulseNetRenderer (src/renderer.rs)"]
     D -->|tiny-skia + ab_glyph| E["Buffer BGRA en RAM"]
     E -->|PutImage por franjas| F["Ventana X11 / XWayland"]
 ```

@@ -661,12 +661,15 @@ impl PulseNetRenderer {
             (GraphStyle::OpposingWmnet, ScaleType::Logarithmic) => {
                 let log_marks = [10_000.0, 1_000_000.0, 100_000_000.0];
                 for &mark in &log_marks {
-                    if mark > ceil_bps * 0.95 {
+                    if mark >= ceil_bps {
                         continue;
                     }
                     let ratio = calc_log_ratio(mark, ceil_bps);
                     let py_rx = plot_top + ratio * half_h;
                     let py_tx = plot_bottom - ratio * half_h;
+                    if (mid_y - py_rx) < 13.0 {
+                        continue;
+                    }
                     self.stroke_line(plot_left, py_rx, plot_right, py_rx, pal.grid_line, 1.0, true);
                     self.stroke_line(plot_left, py_tx, plot_right, py_tx, pal.grid_line, 1.0, true);
                     let lbl = format!("log {:>7}", short_bps(mark));

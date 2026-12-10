@@ -175,7 +175,7 @@ flowchart TD
 
 #### 9.1. Congelamiento Temporal (*Time-Freeze*) e Inspección con Cursor Crosshair
 Inspirándonos en el flujo de inspección histórica de herramientas de telemetría como **`pmchart`** (que permite pausar/recorrer archivos de métricas y leer valores puntuales):
-1. **Pausa Instantánea mediante Snapshot (*Time-Freeze*):** En `pulse-net`, presionar la barra espaciadora toma una instantánea (*snapshot*) del buffer circular de las últimas 300 muestras (5 minutos) y congela la pantalla mientras el colector sigue muestreando en segundo plano.
+1. **Pausa Instantánea mediante Snapshot (*Time-Freeze*):** En `pulse-net`, presionar la barra espaciadora toma una instantánea (*snapshot*) del buffer circular de las últimas 301 muestras (5 minutos) y congela la pantalla mientras el colector sigue muestreando en segundo plano.
 2. **Mira de Precisión (*Crosshair Inspection Tooltip*):** Al mover el puntero del mouse sobre el área de trazado congelada, una línea vertical de mira sigue el cursor proyectando un cuadro flotante (*tooltip*) con:
    * Tiempo relativo al presente (`Ahora` o `Hace Ns`).
    * Tasa exacta de descarga (`RX`) y subida (`TX`) en bits por segundo formateados.
