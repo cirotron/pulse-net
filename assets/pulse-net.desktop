@@ -6,6 +6,6 @@ Comment=Monitor de interfaces de red ultraliviano con escala fija (Suite Pulse)
 Exec=pulse-net
 Icon=pulse-net
 Terminal=false
-Categories=System;Monitor;Network;
+Categories=System;Monitor;
 StartupWMClass=pulse-net
 Keywords=network;traffic;bandwidth;mrtg;pulse;pnet;rx;tx;

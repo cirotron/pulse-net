@@ -216,8 +216,8 @@ En el diseño y desarrollo de **`pulse-net`** (`pnet`), sintetizamos estas soluc
 flowchart TD
     subgraph "Recolección (src/collector.rs)"
         A["/proc/net/dev (lectura directa - 1 Hz)"] --> C["NetworkCollector"]
-        B["sysfs + iw / ip (cada 3 s)"] --> C
-        D["Sockets TCP/UDP (ss -tupn)"] --> C
+        B["sysfs + iw (cada 3 s)"] --> C
+        D["Sockets TCP/UDP (ss -tupn + ip, solo con P)"] --> C
     end
     subgraph "Modelo Físico y Matemático"
         C --> E["Full-Duplex vs. Half-Duplex CSMA/CA (Solaris nicstat)"]

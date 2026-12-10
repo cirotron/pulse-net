@@ -43,9 +43,9 @@ ARGUMENTOS:
     [INTERFAZ]         Opcional: iniciar mostrando solo esta interfaz (ej. eth0, wlan0)
 
 OPCIONES:
-    --minimal          Iniciar en modo minimalista puro (sin LEDs, peak hold ni chiches)
-    -a, --all          Mostrar todas las interfaces de red (incluyendo inactivas)
-    -i, --isp <MBPS>   Iniciar con escala fija al ancho de banda ISP en Mbps (ej. --isp 300)
+    --minimal                  Iniciar en modo minimalista puro (sin LEDs, peak hold ni chiches)
+    -a, --all                  Mostrar todas las interfaces de red (incluyendo inactivas)
+    -i, --isp <MBPS>           Iniciar con escala fija al ancho de banda ISP en Mbps (ej. --isp 300)
     -c, --classic, --light     Iniciar con el tema claro clásico
     -g, --goodput              Iniciar con el 100% fijado al Goodput efectivo CSMA/CA (65% PHY)
     -z, --autoscale            Iniciar en modo Auto-Escala
@@ -327,6 +327,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut cur_h = init_h as u32;
     let mut saved_normal_size = (880u32, ideal_window_height(initial_graphs, collector.show_top_processes));
     let mut last_vis_count = initial_graphs;
+    let mut last_show_procs = collector.show_top_processes;
     let mut needs_redraw = true;
     let mut last_tick = Instant::now();
 
@@ -444,29 +445,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                                 | FilterMode::SingleIndex(_) => {
                                                     filter_mode = FilterMode::AllActive;
                                                 }
-                                            }
-                                            let source_map = frozen_snapshot.as_ref().unwrap_or(&collector.interfaces);
-                                            let vis_count = count_visible_interfaces(
-                                                source_map,
-                                                &filter_mode,
-                                                show_inactive,
-                                            );
-                                            if is_mini_desklet {
-                                                saved_normal_size.1 = ideal_window_height(
-                                                    vis_count,
-                                                    collector.show_top_processes,
-                                                );
-                                            } else {
-                                                resize_window_to_fit(
-                                                    &conn,
-                                                    win_id,
-                                                    cur_w,
-                                                    &mut cur_h,
-                                                    &mut renderer,
-                                                    vis_count,
-                                                    collector.show_top_processes,
-                                                )?;
-                                                saved_normal_size = (cur_w, cur_h);
                                             }
                                             needs_redraw = true;
                                         }
@@ -633,29 +611,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             if collector.show_top_processes {
                                 collector.refresh_top_processes();
                             }
-                            let source_map = frozen_snapshot.as_ref().unwrap_or(&collector.interfaces);
-                            let vis_count = count_visible_interfaces(
-                                source_map,
-                                &filter_mode,
-                                show_inactive,
-                            );
-                            if is_mini_desklet {
-                                saved_normal_size.1 = ideal_window_height(
-                                    vis_count,
-                                    collector.show_top_processes,
-                                );
-                            } else {
-                                resize_window_to_fit(
-                                    &conn,
-                                    win_id,
-                                    cur_w,
-                                    &mut cur_h,
-                                    &mut renderer,
-                                    vis_count,
-                                    collector.show_top_processes,
-                                )?;
-                                saved_normal_size = (cur_w, cur_h);
-                            }
                             needs_redraw = true;
                         }
                         // U: cambiar modo de escala
@@ -676,57 +631,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         // A: todas las interfaces
                         XK_LOWER_A | XK_UPPER_A => {
                             filter_mode = FilterMode::AllActive;
-                            let source_map = frozen_snapshot.as_ref().unwrap_or(&collector.interfaces);
-                            let vis_count = count_visible_interfaces(
-                                source_map,
-                                &filter_mode,
-                                show_inactive,
-                            );
-                            if is_mini_desklet {
-                                saved_normal_size.1 = ideal_window_height(
-                                    vis_count,
-                                    collector.show_top_processes,
-                                );
-                            } else {
-                                resize_window_to_fit(
-                                    &conn,
-                                    win_id,
-                                    cur_w,
-                                    &mut cur_h,
-                                    &mut renderer,
-                                    vis_count,
-                                    collector.show_top_processes,
-                                )?;
-                                saved_normal_size = (cur_w, cur_h);
-                            }
                             needs_redraw = true;
                         }
                         // I: alternar inactivas
                         XK_LOWER_I | XK_UPPER_I => {
                             show_inactive = !show_inactive;
-                            let source_map = frozen_snapshot.as_ref().unwrap_or(&collector.interfaces);
-                            let vis_count = count_visible_interfaces(
-                                source_map,
-                                &filter_mode,
-                                show_inactive,
-                            );
-                            if is_mini_desklet {
-                                saved_normal_size.1 = ideal_window_height(
-                                    vis_count,
-                                    collector.show_top_processes,
-                                );
-                            } else {
-                                resize_window_to_fit(
-                                    &conn,
-                                    win_id,
-                                    cur_w,
-                                    &mut cur_h,
-                                    &mut renderer,
-                                    vis_count,
-                                    collector.show_top_processes,
-                                )?;
-                                saved_normal_size = (cur_w, cur_h);
-                            }
                             needs_redraw = true;
                         }
                         // 1..4 (fila superior en cualquier layout o keypad con/sin NumLock)
@@ -734,29 +643,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             if let Some(ch @ '1'..='4') = keymap.digit_or_dot(ev.detail) {
                                 let idx = (ch as u8 - b'1') as usize;
                                 filter_mode = FilterMode::SingleIndex(idx);
-                                let source_map = frozen_snapshot.as_ref().unwrap_or(&collector.interfaces);
-                                let vis_count = count_visible_interfaces(
-                                    source_map,
-                                    &filter_mode,
-                                    show_inactive,
-                                );
-                                if is_mini_desklet {
-                                    saved_normal_size.1 = ideal_window_height(
-                                        vis_count,
-                                        collector.show_top_processes,
-                                    );
-                                } else {
-                                    resize_window_to_fit(
-                                        &conn,
-                                        win_id,
-                                        cur_w,
-                                        &mut cur_h,
-                                        &mut renderer,
-                                        vis_count,
-                                        collector.show_top_processes,
-                                    )?;
-                                    saved_normal_size = (cur_w, cur_h);
-                                }
                                 needs_redraw = true;
                             }
                         }
@@ -810,8 +696,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
 
             let vis_count = selected.len().max(1);
-            if vis_count != last_vis_count {
+            if vis_count != last_vis_count || collector.show_top_processes != last_show_procs {
                 last_vis_count = vis_count;
+                last_show_procs = collector.show_top_processes;
                 if is_mini_desklet {
                     saved_normal_size.1 =
                         ideal_window_height(vis_count, collector.show_top_processes);
