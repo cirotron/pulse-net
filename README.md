@@ -8,11 +8,11 @@ Monitor gráfico nativo ultraliviano para Linux escrito en **Rust**, parte integ
 
 `pulse-net` está diseñado para monitorear el tráfico **RX / TX** de cada interfaz de red con **escala fija (`Unscaled`) donde el 100% equivale a la capacidad negociada del vínculo o al ancho de banda contratado al ISP**, contemplando enlaces **Half-Duplex (Wi-Fi 802.11 CSMA/CA)** y **Full-Duplex (Ethernet)**.
 
-Gracias a su pipeline 2D puro en CPU (`tiny-skia` + `ab_glyph` + `x11rb`, sin dependencias de Vulkan ni OpenGL), opera con una huella aproximada de **8–12 MB de RAM RSS** y **< 0.05% de CPU** (ver [comparativa completa](docs/BENCHMARKS_AND_COMPARISON.md)).
+Gracias a su pipeline 2D puro en CPU (`tiny-skia` + `ab_glyph` + `x11rb`, sin dependencias de Vulkan ni OpenGL), opera con una huella aproximada de **8–12 MB de RAM RSS** y **~1–3% de CPU** (≈2.2% típico; ver [comparativa completa](docs/BENCHMARKS_AND_COMPARISON.md)).
 
 El proyecto está unificado en una única rama de desarrollo principal (**`main`**) con soporte **multi-call y flag `--minimal`**:
 * **Modo Completo (`pulse-net` o `pnet`):** Incluye todos los chiches visuales e interactivos inspirados en **Solaris, NeXTSTEP/macOS, OS/2 Warp, BeOS, IRIX, BSD/X11 y Windows NT-11**.
-* **Modo Minimalista (`pulse-net --minimal`, `pnet --minimal` o invocando `pulse-net-minimal` / `pnet-min`):** Desactiva LEDs, picos y cajones, brindando una experiencia limpia, sobria y purista del monitor clásico original.
+* **Modo Minimalista (`pulse-net --minimal`, `pnet --minimal` o invocando `pulse-net-minimal` / `pnet-min`):** Desactiva LEDs, peak hold, alerta visual de saturación, cursor de mira (crosshair) y cajón de procesos, brindando una experiencia limpia, sobria y purista del monitor clásico original.
 
 > **Compatibilidad retroactiva:** Los alias legados `mrtg-rust` y `mrtg-minimal` siguen siendo reconocidos mediante symlinks multi-call.
 
@@ -32,13 +32,13 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
 ## Características de la Aplicación
 
 1. **Escala Fija (`Unscaled`) y Selector Interactivo de Ancho de Banda (Eje Y):**
-   - El techo del 100% refleja siempre la capacidad real del enlace (PHY negociado o Goodput efectivo al 65% en Wi-Fi) o el ancho contratado al ISP. Al hacer clic en el eje Y se despliega un selector con presets (50 a 1000 Mbps) y **entrada manual de Mbps por teclado** confirmada con `Enter`.
+   - El techo del 100% refleja siempre la capacidad real del enlace (PHY negociado o Goodput efectivo al 65% en Wi-Fi) o el ancho contratado al ISP. Al hacer clic en el eje Y se despliega un selector con presets (50 a 1000 Mbps) y **entrada manual de Mbps ($\ge 0.1$) por teclado** confirmada con `Enter`.
 
 2. **Aislamiento de Interfaz por Doble Clic:**
    - Hacer doble clic sobre cualquier gráfico oculta el resto y redimensiona automáticamente la ventana al alto exacto de esa tarjeta (sin estirar el gráfico). Un segundo doble clic restaura todas las interfaces activas.
 
 3. **Gráfico Simétrico Opuesto (`wmnet` X11 style — Tecla `O`):**
-   - En lugar de superponer RX y TX sobre el mismo suelo, RX (bajada) crece desde el techo de la ventana hacia abajo, y TX (subida) crece desde el suelo hacia arriba. Ambos se encuentran en el centro sin solaparse, permitiendo una lectura instantánea de asimetría o saturación.
+   - En lugar de superponer RX y TX sobre el mismo suelo, RX (bajada) ocupa la mitad superior desde el techo hacia el centro, y TX (subida) ocupa la mitad inferior desde el suelo hacia el centro sin solaparse jamás, permitiendo una lectura instantánea de asimetría o saturación.
 
 4. **LEDs de Tráfico Parpadeantes (estilo Windows 95/98 / `tleds`):**
    - Indicadores cuadrados luminosos en la cabecera de cada tarjeta (`■ RX` verde y `■ TX` azul) con halo de resplandor que se encienden ante actividad de paquetes o tráfico en el último segundo.
@@ -47,10 +47,10 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
    - Marcadores de retención inspirados en vúmetros clásicos que memorizan el nivel máximo alcanzado durante 3 segundos antes de descender suavemente, haciendo visibles ráfagas rápidas de tráfico.
 
 6. **Alerta Visual de Saturación / Contención Wi-Fi (modelo `nicstat` + heurística 802.11):**
-   - Detección automática cuando el tráfico supera el umbral de alerta (>65% del PHY en Wi-Fi CSMA/CA o >90% en Ethernet). La tarjeta resalta con borde y badge ámbar/rojo de advertencia.
+   - Detección automática cuando el tráfico supera el umbral de alerta contra la **capacidad negociada (PHY)** del enlace (`>65%` del PHY en Wi-Fi CSMA/CA o `>90%` en Ethernet, independientemente de la escala ISP elegida). La tarjeta resalta con borde y badge ámbar/rojo de advertencia.
 
 7. **Modo "Mini-Desklet" Flotante (NeXTSTEP AppIcon / BeOS Replicant — Tecla `M` o `D`):**
-   - La ventana se colapsa a una pequeña baldosa de 270×125 px, fija el estado *Always-on-Top* (`_NET_WM_STATE_ABOVE`) y presenta un sparkline de alta densidad con métricas instantáneas y LEDs, ideal para anclar en una esquina del monitor.
+   - La ventana se colapsa a una pequeña baldosa de 270×125 px, fija el estado *Always-on-Top* (`_NET_WM_STATE_ABOVE`) y presenta un sparkline de alta densidad de la **primera interfaz visible** según el filtro activo, ideal para anclar en una esquina del monitor.
 
 8. **Pausa y Exploración de Historial (*Time-Freeze & Crosshair* de IRIX PCP — Tecla `Espacio`):**
    - Congela el gráfico mediante un snapshot. Al mover el mouse sobre el área de trazado (en modo completo), se despliega una línea vertical de mira (*crosshair*) con un tooltip que muestra el tiempo transcurrido (`Hace 84s`), la velocidad exacta en bits/s y el porcentaje de ocupación en ese segundo.
@@ -59,7 +59,7 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
    - Mapeo matemático $\log_{10}$ (piso 1 Kbps) con marcas de red de 1 Kbps a 1 Gbps en estilo clásico (y 10 Kbps, 1 Mbps y 100 Mbps por mitad en estilo `wmnet`), permitiendo visualizar simultáneamente micro-tráfico (SSH, DNS, pings) junto a descargas masivas.
 
 10. **Cajón de Procesos y Conexiones Activas (Windows Resource Monitor `resmon` — Tecla `P`):**
-    - Panel inferior desplegable que consulta sockets activos (`ss -tupn`) y lista los ejecutables, PIDs, puertos locales y destinos remotos.
+    - Panel inferior desplegable que consulta sockets activos (`ss -tupn`, mapeados por interfaz vía `ip`), ordenándolos por `ESTAB` y cola activa (`Recv-Q + Send-Q`) y filtrándolos por interfaz cuando hay una sola tarjeta visible.
 
 ---
 
@@ -67,17 +67,17 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
 
 | Acción / Tecla | Función |
 | :---: | :--- |
-| **`Espacio`** | **Pausar / Descongelar el gráfico (*Time-Freeze*)** para explorar con el cursor de mira y tooltip |
+| **`Espacio`** | **Pausar / Descongelar el gráfico (*Time-Freeze*)** para explorar con el cursor de mira (modo completo) |
 | **`O`** | Alternar estilo de gráfico: **Clásico Pulse** $\leftrightarrow$ **Simétrico Opuesto (`wmnet`)** |
 | **`L`** | Alternar tipo de escala del eje Y: **Lineal** $\leftrightarrow$ **Logarítmica ($\log_{10}$)** |
-| **`M` / `D`** | Alternar modo **Mini-Desklet compacto** flotante (*Always-on-Top*) |
-| **`P`** | Mostrar u ocultar el **cajón de procesos y sockets top** (`ss -tupn`) |
+| **`M` / `D`** | Alternar modo **Mini-Desklet compacto** flotante (*Always-on-Top*, primera interfaz visible) |
+| **`P`** | Mostrar u ocultar el **cajón de procesos y sockets activos** (`ss -tupn`, deshabilitado en `--minimal`) |
 | **Doble Clic en un Gráfico** | Aislar **únicamente ese gráfico** achicando la ventana (o restaurar todas las interfaces) |
-| **Clic Izquierdo en Eje Y** | Abrir el selector interactivo de escala del 100% (admite escritura manual de Mbps + `Enter`) |
+| **Clic Izquierdo en Eje Y** | Abrir el selector interactivo de escala del 100% (admite escritura manual de Mbps $\ge 0.1$ + `Enter`) |
 | **Rueda del Mouse en Eje Y** | Subir / bajar instantáneamente entre escalas predefinidas |
 | **Clic Derecho en Eje Y** | Ciclar rápidamente al siguiente preset de escala |
 | **`U`** | Ciclar modos de escala del eje Y |
-| **`H`** | Mostrar u ocultar la curva de ocupación total Half-Duplex ($\text{RX} + \text{TX}$) |
+| **`H`** | Mostrar u ocultar la curva de ocupación total Half-Duplex ($\text{RX} + \text{TX}$, solo estilo Clásico; Wi-Fi y Ethernet half-duplex) |
 | **`T`** | Alternar tema: **Oscuro Moderno** $\leftrightarrow$ **Clásico Claro** |
 | **`A`** | Mostrar todas las interfaces activas apiladas |
 | **`I`** | Incluir u ocultar interfaces desconectadas (`DOWN`) |

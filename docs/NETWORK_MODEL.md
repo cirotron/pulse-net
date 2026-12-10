@@ -30,7 +30,7 @@ En Wi-Fi IEEE 802.11 (`802.11ac / Wi-Fi 5` o `802.11ax / Wi-Fi 6`), el medio fí
 * La radio opera en **Half-Duplex (TDD / CSMA/CA)**: cuando la placa transmite (`TX`), no puede recibir (`RX`) en el mismo canal, y viceversa.
 * Por lo tanto, el tiempo de aire (*airtime*) consumido es la **suma de ambas direcciones**:
   $$\text{Ocupación Total del Canal (\%)} = \frac{\text{RX}_{\text{bps}} + \text{TX}_{\text{bps}}}{\text{Capacidad}_{\text{bps}}} \times 100\%$$
-* Por eso `pulse-net` incluye en las interfaces Half-Duplex una tercera métrica y curva punteada amarilla (`Canal RX+TX`) que grafica la suma real de subida más bajada contra el 100% del vínculo.
+* Por eso `pulse-net` incluye en las interfaces de medio compartido (Wi-Fi 802.11 y Ethernet cableada en Half-Duplex) una tercera métrica y curva punteada amarilla (`Canal RX+TX`) —visible en el estilo Clásico— que grafica la suma real de subida más bajada contra el 100% del vínculo.
 
 ---
 
@@ -41,6 +41,7 @@ En Linux, leer `/sys/class/net/<iface>/speed` en interfaces inalámbricas falla 
 `pulse-net` busca `iw` primero en el `PATH` (con fallback a `/usr/sbin/iw` y `/sbin/iw`), ejecuta `iw dev <iface> link` y extrae:
 * `tx bitrate`: Refleja la negociación activa de tramas de datos (ej. `520.0 MBit/s VHT-MCS 5 80MHz short GI VHT-NSS 2` o `390.0 MBit/s VHT-MCS 4 80MHz short GI VHT-NSS 2`).
 * `rx bitrate`: Cuando la interfaz no está recibiendo ráfagas A-MPDU de alta velocidad en ese instante, `nl80211` suele reportar el bitrate de la última trama de control/beacon recibida (que se transmite en `VHT-NSS 1` a menor velocidad). Por ello, la capacidad nominal del canal compartido se toma como $\max(\text{TX}_{\text{PHY}}, \text{RX}_{\text{PHY}})$.
+* Si `iw` no está instalado o no devuelve líneas de bitrate, `pulse-net` asume **100 Mbps** por defecto (o conserva el último bitrate válido conocido).
 
 ---
 
@@ -56,3 +57,13 @@ Con la tecla **`U`** (o con la rueda / clic derecho sobre el eje Y) se ciclan **
    * Fijan el $100\%$ del eje Y al plan contratado al proveedor (también seleccionable al arrancar con `--isp <MBPS>` o escribiendo un número arbitrario en el menú del eje Y).
 4. **`AUTO-ESCALA (Zoom)`:**
    * Ajusta el tope del eje Y al pico máximo de los últimos 5 minutos ($+15\%$ de margen) para inspeccionar tráfico pequeño con lupa.
+
+> **Nota sobre la alerta de saturación:** La alerta visual (`>65%` en Wi-Fi o `>90%` en Ethernet) se evalúa siempre contra la **capacidad negociada (PHY)** del enlace físico, no contra la escala ISP seleccionada.
+
+---
+
+## 5. Interfaces Virtuales y Túneles (`sysfs`)
+
+Toda interfaz no inalámbrica que no posee un dispositivo de hardware en `/sys/class/net/<iface>/device` (o que coincide con los prefijos `tailscale*`, `tun*`, `wg*`) se clasifica como **Túnel / Virtual**:
+* Si `/sys/class/net/<iface>/speed` reporta una velocidad válida (`> 0`, como en bonds, VLANs o `veth` de contenedores), `pulse-net` utiliza esa velocidad propia.
+* Si no reporta velocidad propia (por ejemplo `tailscale0` o túneles WireGuard, que devuelven `-1` o error), hereda automáticamente la velocidad del vínculo físico activo más rápido (o `100 Mbps` si no hay ninguno).

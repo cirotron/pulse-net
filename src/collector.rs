@@ -561,6 +561,7 @@ impl NetworkCollector {
             self.refresh_ip_map();
         }
         let mut primary_phy_bps: Option<f64> = None;
+        let mut has_own_speed = BTreeSet::new();
 
         for iface in self.interfaces.values_mut() {
             let oper = fs::read_to_string(format!("/sys/class/net/{}/operstate", iface.name))
@@ -625,6 +626,7 @@ impl NetworkCollector {
                         iface.negotiated_bps = spd_mbps * 1_000_000.0;
                         iface.tx_phy_mbps = spd_mbps;
                         iface.rx_phy_mbps = spd_mbps;
+                        has_own_speed.insert(iface.name.clone());
                         if iface.is_up && iface.duplex != DuplexMode::Virtual {
                             primary_phy_bps = Some(
                                 primary_phy_bps.map_or(iface.negotiated_bps, |p| p.max(iface.negotiated_bps)),
@@ -644,10 +646,10 @@ impl NetworkCollector {
             }
         }
 
-        // Para interfaces virtuales sin speed propio (ej. tailscale0), heredar capacidad del vínculo físico activo
+        // Para interfaces virtuales sin speed propio (ej. tailscale0, wg0), heredar capacidad del vínculo físico activo
         let inherited_bps = primary_phy_bps.unwrap_or(100_000_000.0);
         for iface in self.interfaces.values_mut() {
-            if iface.duplex == DuplexMode::Virtual {
+            if iface.duplex == DuplexMode::Virtual && !has_own_speed.contains(&iface.name) {
                 iface.negotiated_bps = inherited_bps;
                 iface.tx_phy_mbps = inherited_bps / 1_000_000.0;
                 iface.rx_phy_mbps = inherited_bps / 1_000_000.0;

@@ -22,7 +22,7 @@ flowchart LR
     E -->|PutImage por franjas| F["Ventana X11 / XWayland"]
 ```
 
-* **`tiny-skia` (`no-default-features`, con `simd`):** Rasterizador vectorial 2D de alta velocidad con instrucciones SIMD en CPU (SSE2 por defecto en `x86_64`). Dibuja polígonos con antialiasing (el área verde de RX y el área ámbar Half-Duplex) y trazos punteados en menos de **0.4 milisegundos**.
+* **`tiny-skia` (`no-default-features`, con `simd`):** Rasterizador vectorial 2D de alta velocidad con instrucciones SIMD en CPU (SSE2 por defecto en `x86_64`). Dibuja polígonos con antialiasing (el área verde de RX y el área ámbar Half-Duplex) y trazos punteados en **~8–9 milisegundos por cuadro** (≈8.6 ms medido a 1 Hz).
 * **`ab_glyph`:** Rasterizador directo de glifos TrueType (`DejaVu Sans Mono`, `Liberation Mono` o la fuente resuelta vía `fc-match monospace`) sobre el buffer de píxeles sin depender de `Pango`, `Cairo` ni `HarfBuzz`.
 * **`x11rb`:** Cliente puro en Rust del protocolo X11 sin librerías C intermedias.
 
