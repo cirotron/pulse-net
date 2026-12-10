@@ -60,7 +60,7 @@ INTERACCIÓN CON EL MOUSE:
     Clic Izquierdo en Eje Y   Abrir selector de escala (Vínculo PHY, 65%, ISP 50..1000 Mbps o manual)
     Clic Derecho en Eje Y     Pasar rápidamente al siguiente preset de escala
     Rueda del Mouse en Eje Y  Subir / bajar entre las escalas predefinidas
-    Hover en Modo Pausa       Mover el cursor de mira (Crosshair) con tooltip de tiempo relativo y velocidades
+    Hover en Modo Pausa       Cursor de mira (Crosshair) con tooltip de tiempo relativo (modo completo)
 
 ATAJOS DE TECLADO EN LA VENTANA:
     Espacio            Pausar / Congelar el tiempo (Time-Freeze) y explorar el historial con el mouse
@@ -181,13 +181,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     process::exit(1);
                 };
                 match next_val.parse::<f64>() {
-                    Ok(mbps) if mbps.is_finite() && mbps > 0.0 => {
+                    Ok(mbps) if mbps.is_finite() && mbps >= 0.1 => {
                         scale_mode = ScaleMode::FixedMbps(mbps);
                         i += 1;
                     }
                     _ => {
                         eprintln!(
-                            "Error: valor inválido '{}' para {} (se esperaba un número positivo en Mbps).",
+                            "Error: valor inválido '{}' para {} (se esperaba un número >= 0.1 Mbps).",
                             next_val, args[i]
                         );
                         process::exit(1);
@@ -514,7 +514,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 if trimmed.is_empty() {
                                     popup.is_open = false;
                                 } else if let Ok(val) = trimmed.parse::<f64>() {
-                                    if val.is_finite() && val > 0.0 {
+                                    if val.is_finite() && val >= 0.1 {
                                         scale_mode = ScaleMode::FixedMbps(val);
                                         popup.is_open = false;
                                         popup.custom_input.clear();

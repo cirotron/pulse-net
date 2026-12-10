@@ -641,11 +641,14 @@ impl PulseNetRenderer {
             (GraphStyle::ClassicMrtg, ScaleType::Logarithmic) => {
                 let log_marks = [1_000.0, 10_000.0, 100_000.0, 1_000_000.0, 10_000_000.0, 100_000_000.0, 1_000_000_000.0];
                 for &mark in &log_marks {
-                    if mark > ceil_bps * 1.05 {
+                    if mark >= ceil_bps {
                         continue;
                     }
                     let ratio = calc_log_ratio(mark, ceil_bps);
                     let py = plot_top + plot_h * (1.0 - ratio);
+                    if py < plot_top + 13.0 {
+                        continue;
+                    }
                     self.stroke_line(plot_left, py, plot_right, py, pal.grid_line, 1.0, true);
                     let lbl = format!("log {:>8}", short_bps(mark));
                     self.draw_text(&lbl, yaxis_rect.x + 5.0, py - 5.0, 10.5, pal.text_primary);
@@ -1017,10 +1020,14 @@ impl PulseNetRenderer {
         win_w: f32,
         win_h: f32,
     ) {
-        let item_h = 20.0_f32;
         let presets = ScaleMode::PRESETS;
+        let compact = win_h < 286.0;
+        let header_h = if compact { 32.0_f32 } else { 40.0_f32 };
+        let footer_h = if compact { 22.0_f32 } else { 28.0_f32 };
+        let item_h = ((win_h - header_h - footer_h - 8.0) / (presets.len() as f32)).clamp(15.0, 20.0);
+        let item_font = if item_h < 18.0 { 10.5 } else { 11.5 };
         let pop_w = 320.0_f32.min(win_w - 20.0);
-        let pop_h = 48.0 + (presets.len() as f32) * item_h + 34.0;
+        let pop_h = header_h + (presets.len() as f32) * item_h + footer_h;
         let pop_x = 14.0_f32;
         let pop_y = popup.anchor_y.clamp(2.0, (win_h - pop_h - 2.0).max(2.0));
 
@@ -1036,24 +1043,30 @@ impl PulseNetRenderer {
         self.draw_text(
             "Seleccionar Escala (Vínculo / ISP)",
             pop_x + 10.0,
-            pop_y + 6.0,
-            12.0,
+            pop_y + if compact { 4.0 } else { 6.0 },
+            if compact { 11.0 } else { 12.0 },
             pal.text_accent,
         );
         let type_lbl = format!("Tipo: {} [L: alternar]", scale_type.label());
-        self.draw_text(&type_lbl, pop_x + 10.0, pop_y + 22.0, 10.5, pal.hd_text);
+        self.draw_text(
+            &type_lbl,
+            pop_x + 10.0,
+            pop_y + if compact { 17.0 } else { 22.0 },
+            if compact { 10.0 } else { 10.5 },
+            pal.hd_text,
+        );
 
         self.stroke_line(
             pop_x + 6.0,
-            pop_y + 36.0,
+            pop_y + header_h - 3.0,
             pop_x + pop_w - 6.0,
-            pop_y + 36.0,
+            pop_y + header_h - 3.0,
             pal.card_border,
             1.0,
             false,
         );
 
-        let mut cy = pop_y + 40.0;
+        let mut cy = pop_y + header_h;
         for &preset in presets {
             let is_selected = preset.approx_eq(current_scale);
             let item_rect = HitRect {
@@ -1073,7 +1086,8 @@ impl PulseNetRenderer {
             }
             let bullet = if is_selected { "●" } else { "○" };
             let txt = format!("{} {}", bullet, preset.short_preset_label());
-            self.draw_text(&txt, item_rect.x + 8.0, item_rect.y + 2.0, 11.5, pal.text_primary);
+            let txt_y = item_rect.y + ((item_rect.h - item_font) * 0.5).max(1.0);
+            self.draw_text(&txt, item_rect.x + 8.0, txt_y, item_font, pal.text_primary);
             self.popup_item_hitboxes.push((item_rect, preset));
             cy += item_h;
         }
@@ -1097,7 +1111,7 @@ impl PulseNetRenderer {
         } else {
             pal.hd_text
         };
-        self.draw_text(&input_display, pop_x + 12.0, cy + 6.0, 11.5, input_col);
+        self.draw_text(&input_display, pop_x + 12.0, cy + 5.0, item_font, input_col);
     }
 
     fn fill_led(&mut self, cx: f32, cy: f32, r: f32, color: Color, glow: bool) {

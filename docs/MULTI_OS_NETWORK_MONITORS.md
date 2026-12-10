@@ -13,8 +13,8 @@ Creado por **Tobias Oetiker** y Dave Rand en 1995 para supervisar enlaces de tel
 ```mermaid
 flowchart LR
     A["Muestra t-1"] -->|growright: desplazamiento izquierda| B["Gráfico MRTG"]
-    C["Tráfico Entrante (In / RX)"] -->|Área Verde Rellena #00EB00| B
-    D["Tráfico Saliente (Out / TX)"] -->|Línea Azul Pura #0000FF| B
+    C["Tráfico Entrante (In / RX)"] -->|Área Verde Rellena #00eb0c| B
+    D["Tráfico Saliente (Out / TX)"] -->|Línea Azul #1000ff| B
     E["Directiva Unscaled: dwmy"] -->|Tope Fijo = MaxBytes| B
     B --> F["Tabla Resumen: Máx / Prom / Actual"]
 ```
@@ -25,8 +25,8 @@ MRTG introdujo la directiva crítica `Unscaled: dwmy` (day, week, month, year) b
 * **La solución `Unscaled`:** El tope superior del gráfico ($100\%$) se fija permanentemente a la capacidad máxima física o contratada del enlace (`MaxBytes`). La altura visual de las curvas representa directamente la **proporción real de saturación del medio**.
 
 #### 1.2. El Código de Colores Universal
-* **Verde (#00EB00 / #00CC00) en Área Sólida:** Tráfico de entrada (*Inbound / RX*). Representa el consumo de bajada, típicamente la mayor carga en entornos de usuario final.
-* **Azul (#0000FF) en Línea de Contorno (o silueta sólida):** Tráfico de salida (*Outbound / TX*). Permite ver con claridad la subida superpuesta sobre el área verde sin oscurecerla.
+* **Verde (`GREEN#00eb0c`) en Área Sólida:** Tráfico de entrada (*Inbound / RX*). Representa el consumo de bajada, típicamente la mayor carga en entornos de usuario final.
+* **Azul (`BLUE#1000ff`) en Línea de Contorno (o silueta sólida):** Tráfico de salida (*Outbound / TX*). Permite ver con claridad la subida superpuesta sobre el área verde sin oscurecerla.
 * **Tabla `Máx / Prom / Actual`:** Ubicada al pie del gráfico, desglosando métricas en bits por segundo o bytes por segundo para evaluar picos transitorios frente a la media sostenida.
 
 ---
@@ -43,9 +43,9 @@ Creado originalmente por **Jesse B. Off** (inspirado en la utilidad de LEDs de t
 #### 2.2. Escala Logarítmica $\log_{10}$ de `bmon` (Bandwidth Monitor) y `systat -ifstat`
 Desarrollado originalmente por Thomas Graf para sistemas BSD y Linux, **`bmon`** abordó la enorme disparidad de órdenes de magnitud en el tráfico de paquetes:
 * En una escala lineal convencional de $500\text{ Mbps}$, un flujo interactivo de SSH ($12\text{ Kbps}$), consultas DNS ($2\text{ Kbps}$) o paquetes de control TCP ACK ($40\text{ Kbps}$) ocupan una fracción de píxel, volviéndose completamente invisibles.
-* La escala logarítmica mapea el eje Y mediante:
-  $$y(v) = H \times \left(1.0 - \frac{\log_{10}(\max(1.0, v))}{\log_{10}(\text{MaxSpeed})}\right)$$
-  con marcas de referencia en potencias de 10: **1 Kbps, 10 Kbps, 100 Kbps, 1 Mbps, 10 Mbps, 100 Mbps y 1 Gbps**. Esto permite vigilar simultáneamente micro-tráfico de baja latencia junto a descargas pesadas de cientos de megabits.
+* En **`pulse-net`**, la escala logarítmica toma **1 Kbps** ($\log_{10}(1000) = 3$) como piso del gráfico y mapea el eje Y mediante:
+  $$r(v) = \operatorname{clamp}_{[0,1]}\!\left(\frac{\log_{10}(v) - 3}{\log_{10}(\max(10^4, \text{MaxSpeed})) - 3}\right), \quad v > 1000\text{ bps}$$
+  con marcas en potencias de 10 de **1 Kbps a 1 Gbps** en estilo clásico (y **10 Kbps, 1 Mbps y 100 Mbps** por mitad en estilo `wmnet`), permitiendo vigilar simultáneamente micro-tráfico de baja latencia junto a descargas pesadas.
 
 ---
 
@@ -57,13 +57,14 @@ En SunOS 5.x / Solaris 8, 9 y 10 (así como en OpenSolaris e Illumos), la superv
 
 ```c
 kstat_ctl_t *kc = kstat_open();
-kstat_t *ksp = kstat_lookup(kc, "link", 0, "e1000g0");
+// En Solaris 8-10 el módulo es el nombre del driver (en OpenSolaris / Solaris 11 GLDv3: "link")
+kstat_t *ksp = kstat_lookup(kc, "e1000g", 0, "e1000g0");
 kstat_read(kc, ksp, NULL);
 ```
 
 Cada interfaz física (controladores `hme`, `qfe`, `bge`, `e1000g`, `ixgbe`) exponía una estructura `kstat_t` con marca de tiempo `ks_snaptime` de resolución en nanosegundos (`hrtime_t`) y acumuladores enteros de 64 y 32 bits:
-* `rbytes64` y `obytes64`: Octetos transmitidos y recibidos.
-* `ipackets64` y `opackets64`: Paquetes transmitidos y recibidos.
+* `rbytes64` y `obytes64`: Octetos recibidos y transmitidos, respectivamente.
+* `ipackets64` y `opackets64`: Paquetes recibidos y transmitidos, respectivamente.
 * `ierrors` y `oerrors`: Errores de checksum, desbordes de anillo FIFO y pérdidas físicas.
 * `collisions`: Colisiones en medios compartidos Half-Duplex (CSMA/CD).
 * `norcvbuf` y `noxmtbuf`: Agotamiento de buffers de descriptores DMA.
@@ -82,14 +83,13 @@ En un cable Ethernet Cat5e/Cat6 conectado a un switch full-duplex, el cableado t
   $$\text{Util}_{\text{FullDuplex}} (\%) = \frac{\max(\text{RX}_{\text{bps}}, \text{TX}_{\text{bps}})}{\text{LinkSpeed}_{\text{bps}}} \times 100$$
 
 #### 4.2. El Modelo Físico Half-Duplex (Wi-Fi 802.11 y Ethernet Coaxial Clásico)
-En radiofrecuencia inalámbrica (Wi-Fi 802.11a/b/g/n/ac/ax) o Ethernet en bus coaxial 10BASE2:
-* El medio físico es un único canal compartido de espectro electromagnético.
-* La placa opera bajo el protocolo de acceso al medio **CSMA/CA** (*Carrier Sense Multiple Access with Collision Avoidance*): cuando la radio transmite, no puede recibir en el mismo canal.
-* Por ende, el tiempo de aire consumido (*Airtime Utilization*) es la **suma acumulativa de ambas direcciones**:
+En radiofrecuencia inalámbrica (Wi-Fi 802.11a/b/g/n/ac/ax) o en Ethernet coaxial/hub clásico (10BASE2):
+* El medio físico es un único canal compartido: cuando la placa transmite, no puede recibir en el mismo canal (Wi-Fi 802.11 coordina el acceso con **CSMA/CA**, mientras que Ethernet coaxial Half-Duplex usaba **CSMA/CD**).
+* Por ende, el tiempo de canal consumido es la **suma acumulativa de ambas direcciones**:
   $$\text{Util}_{\text{HalfDuplex}} (\%) = \frac{\text{RX}_{\text{bps}} + \text{TX}_{\text{bps}}}{\text{NominalBitrate}_{\text{bps}}} \times 100$$
 
 #### 4.3. Saturación en `nicstat` (`Sat`) y Heurística de Goodput en Wi-Fi (~65% PHY)
-En `nicstat` (y en el *USE Method* de Brendan Gregg), la columna de **saturación (`Sat`)** no se basa en un porcentaje fijo de ancho de banda sino en **contadores directos de congestión del driver y del medio** (como `nocanput`, `norecvbuf`, `defer`, colisiones o descartes de paquetes).
+En `nicstat` (y en el *USE Method* de Brendan Gregg), la columna de **saturación (`Sat`)** no se basa en un porcentaje fijo de ancho de banda sino en **contadores directos de congestión del driver y del medio** (como `nocanput`, `norcvbuf`, `defer`, colisiones o descartes de paquetes).
 
 En **`pulse-net`**, como complemento visual en tiempo real sobre enlaces Wi-Fi IEEE 802.11, aplicamos además una **heurística práctica de *goodput* (~65% del bitrate PHY)**: en 802.11 es físicamente imposible alcanzar el 100% del PHY nominal en tráfico TCP/IP debido a:
 1. Tiempos de guarda y espaciado inter-trama (`SIFS`, `DIFS`, `EIFS`).
@@ -119,7 +119,7 @@ En Mac OS X / macOS, la recolección de estadísticas de bajo nivel no lee archi
 ```c
 int mib[] = { CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0 };
 sysctl(mib, 6, NULL, &len, NULL, 0);
-// Devuelve una secuencia de estructuras if_msghdr2 seguidas de if_data64
+// Devuelve una secuencia de estructuras if_msghdr2 con if_data64 embebida en ifm_data
 struct if_data64 *ifd = &ifm->ifm_data;
 uint64_t ibytes = ifd->ifi_ibytes;
 uint64_t obytes = ifd->ifi_obytes;
@@ -236,15 +236,15 @@ flowchart TD
 | :---: | :--- | :--- | :--- | :---: |
 | **1** | **Escala Fija al 100% del Vínculo (`Unscaled`)** | **MRTG (Tobi Oetiker, 1995)** | El tope vertical representa permanentemente la capacidad física negociada del enlace o el ancho contratado al ISP. RX se dibuja como un área sólida verde esmeralda y TX como una línea azul de contorno con tabla `Máx/Prom/Actual`. | Tecla **`U`** (Modos de Escala) |
 | **2** | **Gráfico Simétrico Opuesto (`wmnet` style)** | **Jesse B. Off, `wmnet` (X11 / Window Maker)** | RX (bajada) ocupa la mitad superior desde el techo hacia el centro y TX (subida) ocupa la mitad inferior desde el suelo hacia el centro, sin superponerse jamás. Permite lectura inmediata de asimetrías de enlace. | Tecla **`O`** (Alternar Opuesto) |
-| **3** | **LEDs de Tráfico Parpadeantes** | **Windows 95/98 (bandeja de red) & `tleds` / hardware NIC** | Indicadores luminosos en la cabecera (`● RX` verde y `● TX` azul) que se encienden con halo de resplandor cuando hay actividad de paquetes o tráfico en el último segundo. | Visible en cabecera de interfaz |
+| **3** | **LEDs de Tráfico Parpadeantes** | **Windows 95/98 (bandeja de red) & `tleds` / hardware NIC** | Indicadores cuadrados luminosos en la cabecera (`■ RX` verde y `■ TX` azul) que se encienden con halo de resplandor cuando hay actividad de paquetes o tráfico en el último segundo. | Visible en cabecera de interfaz |
 | **4** | **Línea de Retención de Pico (*Peak Hold Line*)** | **Vúmetros clásicos & NeXTSTEP/OS X `CPU Monitor` (3 s propios)** | Marcador horizontal sobre la cresta de la curva que retiene el pico máximo alcanzado durante 3 segundos antes de descender suavemente, visibilizando micro-ráfagas UDP/TCP. | Automático en modo completo |
 | **5** | **Alerta Visual de Saturación / Contención Wi-Fi** | **Modelo de utilización de `nicstat` + heurística 802.11 (~65% PHY)** | Supervisa el umbral de alerta (>65% en Half-Duplex Wi-Fi CSMA/CA o >90% en Ethernet). Ante carga alta, resalta el borde de la tarjeta con una advertencia ámbar/roja. | Automático en alta carga |
 | **6** | **Modo "Mini-Desklet" Flotante (*Always-on-Top*)** | **NeXTSTEP AppIcon & BeOS Replicant** | Colapsa la ventana a una baldosa ultracompacta ($270 \times 125$ px) con bandera de ventana flotante (`_NET_WM_STATE_ABOVE`), mostrando un sparkline de alta densidad y LEDs para anclar en una esquina. | Tecla **`M`** o **`D`** |
-| **7** | **Pausa Temporal (*Time-Freeze*) y Cursor Crosshair** | **Inspirado en SGI IRIX PCP (`pmchart`)** | Congela el osciloscopio mediante un snapshot permitiendo deslizar una línea vertical de mira sobre las últimas 300 muestras, mostrando tiempo transcurrido (`Ahora` / `Hace Ns`), velocidad exacta en bps y porcentaje de uso. | Tecla **`Espacio`** |
-| **8** | **Escala Logarítmica $\log_{10}$ para Rango Dinámico** | **BSD `bmon` & `systat -ifstat`** | Mapeo logarítmico del eje Y con guías en 1 Kbps, 10 Kbps, 100 Kbps, 1 Mbps, 10 Mbps, 100 Mbps y 1 Gbps, haciendo visibles pings y paquetes SSH junto a descargas de 500 Mbps. | Tecla **`L`** (Logarítmica) |
+| **7** | **Pausa Temporal (*Time-Freeze*) y Cursor Crosshair** | **Inspirado en SGI IRIX PCP (`pmchart`)** | Congela el osciloscopio mediante un snapshot permitiendo deslizar una línea vertical de mira (en modo completo) sobre las últimas 301 muestras (0 s a 300 s), mostrando tiempo transcurrido (`Ahora` / `Hace Ns`), velocidad exacta en bps y porcentaje de uso. | Tecla **`Espacio`** |
+| **8** | **Escala Logarítmica $\log_{10}$ para Rango Dinámico** | **BSD `bmon` & `systat -ifstat`** | Mapeo logarítmico del eje Y (piso 1 Kbps) con guías de 1 Kbps a 1 Gbps en estilo clásico (y 10 Kbps, 1 Mbps y 100 Mbps por mitad en estilo `wmnet`), haciendo visibles pings y paquetes SSH junto a descargas masivas. | Tecla **`L`** (Logarítmica) |
 | **9** | **Cajón Desplegable de Procesos y Conexiones Activas** | **Windows Resource Monitor (`resmon.exe`, Win7)** | Panel inferior desplegable que consulta sockets activos vía `ss -tupn` (mapeados por interfaz vía `ip`), ordenándolos por `ESTAB` y cola activa (`Recv-Q + Send-Q`) y filtrándolos por interfaz al aislar una placa. | Tecla **`P`** (Procesos) |
 | **10** | **Modelo Físico Half-Duplex vs. Full-Duplex** | **Solaris DLPI & `nicstat`** | En Wi-Fi grafica la tercera curva punteada amarilla de ocupación total de aire ($\text{RX} + \text{TX}$), mientras que en Ethernet grafica canales independientes sin penalización. | Tecla **`H`** (Curva Half-Duplex) |
-| **11** | **Selector Interactivo de Escala Fija / ISP** | **MRTG `MaxBytes` interactivo** | Clic izquierdo o rueda del mouse sobre el eje Y para alternar entre el 100% de la capacidad física negociada (PHY), techo Goodput (65%), los 7 presets ISP (`50`, `100`, `200`, `300`, `500`, `600`, `1000 Mbps`), Auto-Escala o valor manual por teclado. | Clic / Rueda en el Eje Y |
+| **11** | **Selector Interactivo de Escala Fija / ISP** | **MRTG `MaxBytes` interactivo** | Clic izquierdo o rueda del mouse sobre el eje Y para alternar entre el 100% de la capacidad física negociada (PHY), techo Goodput (65%), los 7 presets ISP (`50`, `100`, `200`, `300`, `500`, `600`, `1000 Mbps`), Auto-Escala o valor manual ($\ge 0.1\text{ Mbps}$) por teclado. | Clic / Rueda en el Eje Y |
 | **12** | **Aislamiento de Interfaz por Doble Clic** | **SGI `gr_osview` & NeXTSTEP Windowing** | Doble clic sobre el gráfico de cualquier interfaz aísla esa placa achicando automáticamente la ventana X11 al alto exacto de una tarjeta, o restaura todas las interfaces activas apiladas. | **Doble Clic** en el gráfico |
 
 ---
@@ -252,6 +252,6 @@ flowchart TD
 ## Parte IX: Arquitectura de Eficiencia Extrema: Por qué CPU 2D y no GPU
 
 Al igual que en **`pulse-cpu`**, `pulse-net` descarta deliberadamente los frameworks GUI basados en GPU 3D (`egui`, `iced`, `wgpu`, `Qt/OpenGL`):
-1. **Consumo de Memoria:** Un monitor 3D con Vulkan/OpenGL asigna entre 60 MB y 120 MB de memoria RAM sólo para inicializar los drivers de Mesa/LLVMpipe y el pipeline de shaders. `pulse-net` opera en **~8 a 12 MB de memoria RAM RSS**.
+1. **Consumo de Memoria:** Un monitor 3D con Vulkan/OpenGL asigna entre 50 MB y 110 MB de memoria RAM sólo para inicializar los drivers de Mesa/LLVMpipe y el pipeline de shaders. `pulse-net` opera en **~8 a 12 MB de memoria RAM RSS**.
 2. **Consumo de CPU:** El bucle de eventos sondea eventos X11 con `thread::sleep(30 ms)` (~33 Hz para mantener respuesta inmediata al mouse y teclado) y solo muestrea `/proc/net/dev` y redibuja el lienzo **1 vez por segundo** (o ante interacción del usuario).
 3. **Renderizado SIMD en CPU:** La rasterización de áreas y líneas mediante `tiny-skia` con instrucciones SIMD (SSE2 por defecto en `x86_64`, o AVX2/NEON al compilar con `-C target-cpu=...` / ARM64) toma menos de **0.4 milisegundos por cuadro**, transfiriéndose a X11 mediante `PutImage` por franjas (`present_buffer_chunked`) con `x11rb`.

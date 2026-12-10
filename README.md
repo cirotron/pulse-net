@@ -41,7 +41,7 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
    - En lugar de superponer RX y TX sobre el mismo suelo, RX (bajada) crece desde el techo de la ventana hacia abajo, y TX (subida) crece desde el suelo hacia arriba. Ambos se encuentran en el centro sin solaparse, permitiendo una lectura instantánea de asimetría o saturación.
 
 4. **LEDs de Tráfico Parpadeantes (estilo Windows 95/98 / `tleds`):**
-   - Indicadores luminosos en la cabecera de cada tarjeta (`● RX` verde y `● TX` azul) con halo de resplandor que se encienden ante actividad de paquetes o tráfico en el último segundo.
+   - Indicadores cuadrados luminosos en la cabecera de cada tarjeta (`■ RX` verde y `■ TX` azul) con halo de resplandor que se encienden ante actividad de paquetes o tráfico en el último segundo.
 
 5. **Línea de Retención de Pico (*Peak Hold Line*):**
    - Marcadores de retención inspirados en vúmetros clásicos que memorizan el nivel máximo alcanzado durante 3 segundos antes de descender suavemente, haciendo visibles ráfagas rápidas de tráfico.
@@ -53,10 +53,10 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
    - La ventana se colapsa a una pequeña baldosa de 270×125 px, fija el estado *Always-on-Top* (`_NET_WM_STATE_ABOVE`) y presenta un sparkline de alta densidad con métricas instantáneas y LEDs, ideal para anclar en una esquina del monitor.
 
 8. **Pausa y Exploración de Historial (*Time-Freeze & Crosshair* de IRIX PCP — Tecla `Espacio`):**
-   - Congela el gráfico mediante un snapshot. Al mover el mouse sobre el área de trazado, se despliega una línea vertical de mira (*crosshair*) con un tooltip que muestra el tiempo transcurrido (`Hace 84s`), la velocidad exacta en bits/s y el porcentaje de ocupación en ese segundo.
+   - Congela el gráfico mediante un snapshot. Al mover el mouse sobre el área de trazado (en modo completo), se despliega una línea vertical de mira (*crosshair*) con un tooltip que muestra el tiempo transcurrido (`Hace 84s`), la velocidad exacta en bits/s y el porcentaje de ocupación en ese segundo.
 
 9. **Escala Logarítmica Opcional (BSD `bmon` / `systat` — Tecla `L`):**
-   - Mapeo matemático $\log_{10}$ con marcas de red en 1 Kbps, 10 Kbps, 100 Kbps, 1 Mbps, 10 Mbps, 100 Mbps y 1 Gbps, permitiendo visualizar simultáneamente micro-tráfico (SSH, DNS, pings) junto a descargas masivas de 500 Mbps.
+   - Mapeo matemático $\log_{10}$ (piso 1 Kbps) con marcas de red de 1 Kbps a 1 Gbps en estilo clásico (y 10 Kbps, 1 Mbps y 100 Mbps por mitad en estilo `wmnet`), permitiendo visualizar simultáneamente micro-tráfico (SSH, DNS, pings) junto a descargas masivas.
 
 10. **Cajón de Procesos y Conexiones Activas (Windows Resource Monitor `resmon` — Tecla `P`):**
     - Panel inferior desplegable que consulta sockets activos (`ss -tupn`) y lista los ejecutables, PIDs, puertos locales y destinos remotos.

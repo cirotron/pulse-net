@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Instant;
 
-pub const HISTORY_LEN: usize = 300;
+pub const HISTORY_LEN: usize = 301;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScaleType {
@@ -367,6 +367,10 @@ impl NetworkCollector {
     pub fn sample(&mut self) {
         let now = Instant::now();
         let dt = now.duration_since(self.last_sample_time).as_secs_f64();
+        let is_initial = self.interfaces.is_empty();
+        if !is_initial && dt < 0.05 {
+            return;
+        }
         self.last_sample_time = now;
         let mut inserted_new = false;
 
@@ -393,51 +397,50 @@ impl NetworkCollector {
                 let tx_packets = cols[9].parse::<u64>().unwrap_or(0);
 
                 if let Some(entry) = self.interfaces.get_mut(iface) {
-                    if dt >= 0.05 {
-                        let d_rx = rx_bytes.saturating_sub(entry.last_rx_bytes);
-                        let d_tx = tx_bytes.saturating_sub(entry.last_tx_bytes);
-                        let d_rx_pkt = rx_packets.saturating_sub(entry.last_rx_packets);
-                        let d_tx_pkt = tx_packets.saturating_sub(entry.last_tx_packets);
-                        let rx_bps = (d_rx as f64 * 8.0) / dt;
-                        let tx_bps = (d_tx as f64 * 8.0) / dt;
+                    let d_rx = rx_bytes.saturating_sub(entry.last_rx_bytes);
+                    let d_tx = tx_bytes.saturating_sub(entry.last_tx_bytes);
+                    let d_rx_pkt = rx_packets.saturating_sub(entry.last_rx_packets);
+                    let d_tx_pkt = tx_packets.saturating_sub(entry.last_tx_packets);
+                    let rx_bps = (d_rx as f64 * 8.0) / dt;
+                    let tx_bps = (d_tx as f64 * 8.0) / dt;
 
-                        entry.rx_packets_delta = d_rx_pkt;
-                        entry.tx_packets_delta = d_tx_pkt;
+                    entry.rx_packets_delta = d_rx_pkt;
+                    entry.tx_packets_delta = d_tx_pkt;
 
-                        // Retención de pico (Peak Hold)
-                        if rx_bps >= entry.rx_peak_hold_bps {
-                            entry.rx_peak_hold_bps = rx_bps;
-                            entry.rx_peak_hold_timer = 3;
-                        } else if entry.rx_peak_hold_timer > 0 {
-                            entry.rx_peak_hold_timer -= 1;
-                        } else {
-                            entry.rx_peak_hold_bps = (entry.rx_peak_hold_bps * 0.90).max(rx_bps);
-                        }
-
-                        if tx_bps >= entry.tx_peak_hold_bps {
-                            entry.tx_peak_hold_bps = tx_bps;
-                            entry.tx_peak_hold_timer = 3;
-                        } else if entry.tx_peak_hold_timer > 0 {
-                            entry.tx_peak_hold_timer -= 1;
-                        } else {
-                            entry.tx_peak_hold_bps = (entry.tx_peak_hold_bps * 0.90).max(tx_bps);
-                        }
-
-                        // Alerta de saturación / contención Wi-Fi / Ethernet
-                        let tot_rate = if entry.duplex.is_shared_medium() {
-                            rx_bps + tx_bps
-                        } else {
-                            rx_bps.max(tx_bps)
-                        };
-                        let sat_thresh = if entry.is_wifi { 0.65 } else { 0.90 };
-                        entry.is_saturated = tot_rate >= (entry.negotiated_bps * sat_thresh);
-
-                        if entry.history.len() >= HISTORY_LEN {
-                            entry.history.pop_front();
-                        }
-                        entry.history.push_back(TrafficSample { rx_bps, tx_bps });
-                        entry.samples_collected = (entry.samples_collected + 1).min(HISTORY_LEN);
+                    // Retención de pico (Peak Hold)
+                    if rx_bps >= entry.rx_peak_hold_bps {
+                        entry.rx_peak_hold_bps = rx_bps;
+                        entry.rx_peak_hold_timer = 3;
+                    } else if entry.rx_peak_hold_timer > 0 {
+                        entry.rx_peak_hold_timer -= 1;
+                    } else {
+                        entry.rx_peak_hold_bps = (entry.rx_peak_hold_bps * 0.90).max(rx_bps);
                     }
+
+                    if tx_bps >= entry.tx_peak_hold_bps {
+                        entry.tx_peak_hold_bps = tx_bps;
+                        entry.tx_peak_hold_timer = 3;
+                    } else if entry.tx_peak_hold_timer > 0 {
+                        entry.tx_peak_hold_timer -= 1;
+                    } else {
+                        entry.tx_peak_hold_bps = (entry.tx_peak_hold_bps * 0.90).max(tx_bps);
+                    }
+
+                    // Alerta de saturación / contención Wi-Fi / Ethernet
+                    let tot_rate = if entry.duplex.is_shared_medium() {
+                        rx_bps + tx_bps
+                    } else {
+                        rx_bps.max(tx_bps)
+                    };
+                    let sat_thresh = if entry.is_wifi { 0.65 } else { 0.90 };
+                    entry.is_saturated = tot_rate >= (entry.negotiated_bps * sat_thresh);
+
+                    if entry.history.len() >= HISTORY_LEN {
+                        entry.history.pop_front();
+                    }
+                    entry.history.push_back(TrafficSample { rx_bps, tx_bps });
+                    entry.samples_collected = (entry.samples_collected + 1).min(HISTORY_LEN);
+
                     entry.last_rx_bytes = rx_bytes;
                     entry.last_tx_bytes = tx_bytes;
                     entry.last_rx_packets = rx_packets;
@@ -523,7 +526,6 @@ impl NetworkCollector {
                     .then_with(|| b.pid.is_some().cmp(&a.pid.is_some()))
                     .then_with(|| a.comm.cmp(&b.comm))
             });
-            list.truncate(32);
             self.top_processes = list;
         }
     }
