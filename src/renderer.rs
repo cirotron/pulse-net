@@ -319,6 +319,11 @@ impl PulseNetRenderer {
         if is_mini_desklet {
             if let Some(&first) = interfaces.first() {
                 self.render_mini_desklet(first, scale_mode, scale_type, &pal, style, is_minimal);
+            } else {
+                self.fill_rect(0.0, 0.0, w, h, pal.card_bg);
+                self.stroke_rect(0.0, 0.0, w, h, pal.card_border, 1.5);
+                self.draw_text("Sin interfaces activas", 12.0, h * 0.5 - 14.0, 12.0, pal.text_primary);
+                self.draw_text("[I] Ver todas   [M] Normal", 12.0, h * 0.5 + 6.0, 10.5, pal.text_muted);
             }
             self.sync_bgra_buffer();
             return;
@@ -797,7 +802,7 @@ impl PulseNetRenderer {
                         let sec_ago = HISTORY_LEN.saturating_sub(1 + sample_idx);
                         let tip_w = 175.0;
                         let tip_h = 56.0;
-                        let tip_x = (mx + 8.0).min(plot_right - tip_w - 4.0);
+                        let tip_x = (mx + 8.0).min(plot_right - tip_w - 4.0).max(plot_left + 4.0);
                         let tip_y = (my - 28.0).clamp(plot_top + 4.0, plot_bottom - tip_h - 4.0);
 
                         self.fill_rect(tip_x, tip_y, tip_w, tip_h, pal.popup_bg);

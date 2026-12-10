@@ -28,7 +28,6 @@ use crate::renderer::{
 enum FilterMode {
     AllActive,
     SingleName(String),
-    SingleIndex(usize),
 }
 
 fn print_help() {
@@ -87,14 +86,7 @@ fn count_visible_interfaces(
     match filter_mode {
         FilterMode::AllActive => all.len().max(1),
         FilterMode::SingleName(name) => {
-            if all.iter().any(|i| &i.name == name) {
-                1
-            } else {
-                all.len().max(1)
-            }
-        }
-        FilterMode::SingleIndex(idx) => {
-            if *idx < all.len() {
+            if interfaces.contains_key(name) {
                 1
             } else {
                 all.len().max(1)
@@ -404,6 +396,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     }
                                 } else {
                                     popup.is_open = false;
+                                    popup.custom_input.clear();
                                     needs_redraw = true;
                                 }
                                 last_click_time = None;
@@ -441,8 +434,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                                 FilterMode::AllActive => {
                                                     filter_mode = FilterMode::SingleName(iface_name);
                                                 }
-                                                FilterMode::SingleName(_)
-                                                | FilterMode::SingleIndex(_) => {
+                                                FilterMode::SingleName(_) => {
                                                     filter_mode = FilterMode::AllActive;
                                                 }
                                             }
@@ -642,8 +634,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         _ => {
                             if let Some(ch @ '1'..='4') = keymap.digit_or_dot(ev.detail) {
                                 let idx = (ch as u8 - b'1') as usize;
-                                filter_mode = FilterMode::SingleIndex(idx);
-                                needs_redraw = true;
+                                let source_map = frozen_snapshot.as_ref().unwrap_or(&collector.interfaces);
+                                let all_ordered = ordered_interfaces_from(source_map, show_inactive);
+                                if let Some(&iface) = all_ordered.get(idx) {
+                                    filter_mode = FilterMode::SingleName(iface.name.clone());
+                                    needs_redraw = true;
+                                }
                             }
                         }
                     }
@@ -655,7 +651,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let now = Instant::now();
         if now.duration_since(last_tick) >= Duration::from_secs(1) {
             collector.sample();
-            last_tick = now;
+            last_tick += Duration::from_secs(1);
+            if now.duration_since(last_tick) >= Duration::from_secs(2) {
+                last_tick = now;
+            }
             if !freeze_state.is_frozen {
                 needs_redraw = true;
             }
@@ -674,23 +673,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     (all_ordered, lbl)
                 }
                 FilterMode::SingleName(name) => {
-                    let filtered: Vec<&InterfaceData> = all_ordered
-                        .iter()
-                        .copied()
-                        .filter(|i| &i.name == name)
-                        .collect();
-                    if filtered.is_empty() {
+                    if let Some(iface) = source_map.get(name) {
+                        (vec![iface], format!("Solo {}", name))
+                    } else {
                         (all_ordered, format!("{} (no encontrada, mostrando todas)", name))
-                    } else {
-                        (filtered, format!("Solo {}", name))
-                    }
-                }
-                FilterMode::SingleIndex(idx) => {
-                    if let Some(&iface) = all_ordered.get(*idx) {
-                        let name = iface.name.clone();
-                        (vec![iface], format!("Solo #{} ({})", idx + 1, name))
-                    } else {
-                        (all_ordered, "Interfaces activas".to_string())
                     }
                 }
             };

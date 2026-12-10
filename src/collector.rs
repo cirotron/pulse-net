@@ -212,9 +212,14 @@ impl InterfaceData {
         }
         let is_wifi = Path::new(&format!("/sys/class/net/{}/wireless", name)).exists()
             || name.starts_with("wl");
+        let has_hw_device = Path::new(&format!("/sys/class/net/{}/device", name)).exists();
         let duplex = if is_wifi {
             DuplexMode::HalfDuplexWifi
-        } else if name.starts_with("tailscale") || name.starts_with("tun") || name.starts_with("wg") {
+        } else if !has_hw_device
+            || name.starts_with("tailscale")
+            || name.starts_with("tun")
+            || name.starts_with("wg")
+        {
             DuplexMode::Virtual
         } else {
             DuplexMode::FullDuplex
@@ -616,7 +621,7 @@ impl NetworkCollector {
                 let speed_str = fs::read_to_string(format!("/sys/class/net/{}/speed", iface.name))
                     .unwrap_or_default();
                 if let Ok(spd_mbps) = speed_str.trim().parse::<f64>() {
-                    if spd_mbps > 0.0 && spd_mbps <= 100_000.0 {
+                    if spd_mbps > 0.0 && spd_mbps <= 10_000_000.0 {
                         iface.negotiated_bps = spd_mbps * 1_000_000.0;
                         iface.tx_phy_mbps = spd_mbps;
                         iface.rx_phy_mbps = spd_mbps;
