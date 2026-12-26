@@ -325,7 +325,11 @@ impl PulseNetRenderer {
             }
         }
 
-        eprintln!("Aviso: no se encontró ninguna fuente TrueType monoespaciada válida; se renderizará sin texto.");
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr(),
+            "Aviso: no se encontró ninguna fuente TrueType monoespaciada válida; se renderizará sin texto."
+        );
         None
     }
 

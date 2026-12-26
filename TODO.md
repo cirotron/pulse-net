@@ -15,7 +15,7 @@ Lista de tareas pendientes, mejoras técnicas y optimizaciones futuras para **Pu
 - [ ] **Persistencia opcional de preferencias:** Guardar/cargar última escala ISP, tema (`Dark`/`Light`), estilo (`Clásico`/`wmnet`) y escala (`Lineal`/`Log`) en `~/.config/pulse-net/config.toml` (sin sumar dependencias pesadas).
 - [ ] **Ponderación asimétrica opcional en Half-Duplex Wi-Fi:** Evaluar mostrar o calcular la utilización agregada ponderada $\frac{\text{RX}}{\text{RX}_{\text{PHY}}} + \frac{\text{TX}}{\text{TX}_{\text{PHY}}}$ cuando `tx bitrate` y `rx bitrate` difieren significativamente.
 - [x] **Exportación rápida de snapshot PNG:** Implementada con `S`/`F12` y menú contextual (`tiny-skia` `png-format` en segundo plano). Pendiente: exportación de los últimos 5 minutos a **CSV**.
-- [ ] **Tests de integración en CI local:** Añadir script/target de pruebas automatizadas con `cargo test` y verificación de `desktop-file-validate assets/pulse-net.desktop`.
+- [ ] **Validación `.desktop` en CI:** `cargo test` y `cargo clippy` ya corren en GitHub Actions; queda agregar la verificación de `desktop-file-validate assets/pulse-net.desktop`.
 
 ## Largo plazo (Plataforma y ecosistema Suite Pulse)
 

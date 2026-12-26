@@ -38,7 +38,8 @@ enum FilterMode {
 }
 
 fn print_help() {
-    println!(
+    let _ = writeln!(
+        std::io::stdout(),
         "pulse-net (Suite Pulse) — Monitor ultraliviano de interfaces de red con escala fija
 
 USO:
@@ -185,7 +186,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "-i" | "--isp" => {
                 let Some(next_val) = args.get(i + 1) else {
-                    eprintln!("Error: {} requiere un valor numérico positivo en Mbps (ej. --isp 300).", args[i]);
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "Error: {} requiere un valor numérico positivo en Mbps (ej. --isp 300).",
+                        args[i]
+                    );
                     process::exit(1);
                 };
                 match next_val.parse::<f64>() {
@@ -194,7 +199,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         i += 1;
                     }
                     _ => {
-                        eprintln!(
+                        let _ = writeln!(
+                            std::io::stderr(),
                             "Error: valor inválido '{}' para {} (se esperaba un número entre 0.1 y {:.0} Mbps).",
                             next_val, args[i], MAX_ISP_MBPS
                         );
@@ -203,12 +209,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             other if other.starts_with('-') => {
-                eprintln!("Error: opción desconocida '{}' (usá --help para ver las opciones).", other);
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "Error: opción desconocida '{}' (usá --help para ver las opciones).",
+                    other
+                );
                 process::exit(1);
             }
             other => {
                 if let Some(prev) = &cli_iface_arg {
-                    eprintln!(
+                    let _ = writeln!(
+                        std::io::stderr(),
                         "Error: argumento posicional inesperado '{}' (ya se especificó la interfaz '{}'; solo se admite una interfaz).",
                         other, prev
                     );
@@ -429,7 +440,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 Event::MotionNotify(ev) => {
-                    if freeze_state.is_frozen {
+                    if freeze_state.is_frozen && !is_minimal_mode && !is_mini_desklet {
                         freeze_state.hover_pos = Some((ev.event_x as f32, ev.event_y as f32));
                         needs_redraw = true;
                     }
@@ -674,8 +685,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                             }
                         }
-                        // Clic Derecho (3): preset rápido en eje Y (o sobre el selector), menú contextual en el resto
+                        // Clic Derecho (3): si cae sobre el menú contextual abierto lo cierra; si no, preset rápido en eje Y o menú contextual
                         3 => {
+                            let hit_ctx = context_menu.is_open
+                                && renderer
+                                    .context_box_hitbox
+                                    .map(|r| r.contains(mx, my))
+                                    .unwrap_or(false);
+                            if hit_ctx {
+                                context_menu.is_open = false;
+                                needs_redraw = true;
+                                continue;
+                            }
                             let hit_yaxis = renderer
                                 .yaxis_hitboxes
                                 .iter()
@@ -700,6 +721,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         // Rueda arriba (4)
                         4 => {
+                            if context_menu.is_open {
+                                continue;
+                            }
                             let hit_yaxis = renderer
                                 .yaxis_hitboxes
                                 .iter()
@@ -714,6 +738,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         // Rueda abajo (5)
                         5 => {
+                            if context_menu.is_open {
+                                continue;
+                            }
                             let hit_yaxis = renderer
                                 .yaxis_hitboxes
                                 .iter()

@@ -1291,29 +1291,19 @@ impl NetworkCollector {
 
         // Priorizar la interfaz de la ruta por defecto (/proc/net/route y /proc/net/ipv6_route),
         // siguiendo la cadena de padres (incluyendo bridges/bonds con múltiples `lower_*`) y descartando túneles TUN/WG.
-        let default_route_phy = default_route_physical_ifaces()
-            .into_iter()
-            .find_map(|name| {
-                if is_tun_device(&name)
-                    || name.starts_with("tailscale")
-                    || name.starts_with("tun")
-                    || name.starts_with("wg")
-                {
-                    return None;
-                }
-                let (speed_hit, phys_dup) = resolve_ancestors_from_parents(
-                    &name,
-                    true,
-                    &parent_map,
-                    &known_by_name,
-                    &duplex_by_name,
-                );
-                speed_hit.map(|(src, bps, dup)| (src, bps, phys_dup.unwrap_or(dup)))
-            });
-        let primary_phy = default_route_phy.or(fastest_phy);
+        // Si la ruta por defecto es física pero aún sin velocidad conocida, deja la velocidad desconocida
+        // y hereda solo su dúplex (sin caer a otra placa más rápida).
+        let default_routes = default_route_physical_ifaces();
+        let (primary_phy, primary_duplex) = resolve_primary_phy_for_tunnels(
+            &default_routes,
+            &parent_map,
+            &known_by_name,
+            &duplex_by_name,
+            fastest_phy,
+        );
 
         // Para interfaces virtuales:
-        // - Sin speed propio: hereda velocidad y dúplex de su ancestro (o de primary_phy si es túnel sin padre).
+        // - Sin speed propio: hereda velocidad y dúplex de su ancestro (o de primary_phy/primary_duplex si es túnel sin padre).
         // - Con speed propio (ej. VLAN sobre Half-Duplex/Wi-Fi): conserva su velocidad propia,
         //   pero hereda el modo dúplex del ancestro físico si posee cadena de padres.
         for iface in self.interfaces.values_mut() {
@@ -1337,17 +1327,22 @@ impl NetworkCollector {
                     } else {
                         primary_phy.clone()
                     };
+                    let fallback_dup = if has_parents {
+                        ancestor_duplex
+                    } else {
+                        primary_duplex
+                    };
                     let inherited_known = chosen.is_some();
                     let (inherited_src, inherited_bps, inherited_dup) = match chosen {
                         Some((src, bps, dup)) => {
-                            let eff_dup = ancestor_duplex.or(if dup != DuplexMode::Virtual {
+                            let eff_dup = fallback_dup.or(if dup != DuplexMode::Virtual {
                                 Some(dup)
                             } else {
                                 None
                             });
                             (Some(src), bps, eff_dup)
                         }
-                        None => (None, 100_000_000.0, ancestor_duplex),
+                        None => (None, 100_000_000.0, fallback_dup),
                     };
 
                     iface.negotiated_bps = inherited_bps;
@@ -1614,6 +1609,51 @@ pub(crate) fn resolve_ancestors_from_parents(
     };
 
     (best_speed, phys_duplex)
+}
+
+/// Resuelve `(velocidad_conocida, duplex_fisico)` para túneles sin padre a partir de las rutas por defecto
+/// y, si no existe ninguna ruta física utilizable, cae a `fastest_phy`.
+/// Si la ruta por defecto apunta a una interfaz física activa sin velocidad conocida, deja la velocidad
+/// como `None` (fallback desconocido) y hereda únicamente su dúplex, sin caer a otra placa más rápida.
+pub(crate) fn resolve_primary_phy_for_tunnels(
+    default_routes: &[String],
+    parent_map: &BTreeMap<String, Vec<String>>,
+    known_by_name: &BTreeMap<String, (f64, DuplexMode)>,
+    duplex_by_name: &BTreeMap<String, DuplexMode>,
+    fastest_phy: Option<(String, f64, DuplexMode)>,
+) -> (Option<(String, f64, DuplexMode)>, Option<DuplexMode>) {
+    for name in default_routes {
+        if is_tun_device(name)
+            || name.starts_with("tailscale")
+            || name.starts_with("tun")
+            || name.starts_with("wg")
+        {
+            continue;
+        }
+        let (speed_hit, phys_dup) = resolve_ancestors_from_parents(
+            name,
+            true,
+            parent_map,
+            known_by_name,
+            duplex_by_name,
+        );
+        if let Some((src, bps, dup)) = speed_hit {
+            let eff_dup = phys_dup.or(if dup != DuplexMode::Virtual {
+                Some(dup)
+            } else {
+                None
+            });
+            return (Some((src, bps, eff_dup.unwrap_or(dup))), eff_dup);
+        }
+        if phys_dup.is_some() {
+            return (None, phys_dup);
+        }
+    }
+    let fallback_dup = fastest_phy
+        .as_ref()
+        .map(|(_, _, d)| *d)
+        .filter(|d| *d != DuplexMode::Virtual);
+    (fastest_phy, fallback_dup)
 }
 
 fn read_iface_ifindex(name: &str) -> Option<u32> {
@@ -2979,6 +3019,32 @@ mod tests {
             ts_after.history.back().unwrap().negotiated_bps,
             130_000_000.0,
             "Muestra histórica con speed_source debe corregirse aunque has_own_speed haya cambiado después"
+        );
+
+        // 6. Si la ruta por defecto sale por Wi-Fi activo sin velocidad conocida (sin iw) y además hay
+        //    Ethernet activo a 1 Gbps, el túnel NO debe heredar 1 Gbps Full-Duplex de Ethernet:
+        //    queda con velocidad desconocida (None) y hereda solo HalfDuplexWifi.
+        let mut route_known = BTreeMap::new();
+        route_known.insert("enp0s31f6".to_string(), (1_000_000_000.0, DuplexMode::FullDuplex));
+        let mut route_duplex = BTreeMap::new();
+        route_duplex.insert("enp0s31f6".to_string(), DuplexMode::FullDuplex);
+        route_duplex.insert("wlan_test0".to_string(), DuplexMode::HalfDuplexWifi);
+        let empty_parents = BTreeMap::new();
+        let (p_spd, p_dup) = resolve_primary_phy_for_tunnels(
+            &["wlan_test0".to_string()],
+            &empty_parents,
+            &route_known,
+            &route_duplex,
+            Some(("enp0s31f6".to_string(), 1_000_000_000.0, DuplexMode::FullDuplex)),
+        );
+        assert_eq!(
+            p_spd, None,
+            "Con ruta por defecto física sin bitrate conocido, no debe heredar la velocidad de Ethernet"
+        );
+        assert_eq!(
+            p_dup,
+            Some(DuplexMode::HalfDuplexWifi),
+            "Debe heredar únicamente el dúplex de la ruta por defecto física"
         );
     }
 }

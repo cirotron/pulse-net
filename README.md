@@ -69,7 +69,7 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
    - Mapeo matemático $\log_{10}$ (piso 1 Kbps) con marcas de red de 1 Kbps a 1 Gbps en estilo clásico (y en estilo `wmnet`, `10 Kbps`, `1 Mbps` y `100 Mbps` por mitad cuando hay margen vertical suficiente sin pisar la línea central del 100%, por lo que `100 Mbps` aparece por encima de ~1,48 Gbps en altura estándar), permitiendo visualizar simultáneamente micro-tráfico (SSH, DNS, pings) junto a descargas masivas.
 
 10. **Cajón de Procesos y Conexiones Activas (Windows Resource Monitor `resmon` — Tecla `P`):**
-    - Panel inferior desplegable que consulta sockets activos en segundo plano (`ss -tupn`, mapeados por interfaz vía `ip`), ordenándolos por `ESTAB` y cola activa (`Recv-Q + Send-Q`) y filtrándolos por interfaz cuando hay una sola tarjeta visible.
+    - Panel inferior desplegable que consulta sockets activos en segundo plano (`ss -tupn`, mapeados por interfaz vía `ip`), ordenándolos por `ESTAB` y cola activa (`Recv-Q + Send-Q`) y filtrándolos por interfaz cuando hay una sola tarjeta visible. Sin privilegios de `root`, Linux oculta el nombre y PID de procesos de otros usuarios (mostrados como `desconocido`).
 
 11. **Capturas PNG Nativas y Menú Contextual (Tecla `S` / `F12` o Clic Derecho):**
     - Guarda una captura limpia de la ventana en formato `.png` directamente desde el framebuffer en memoria (`tiny-skia`, sin subprocesos externos) en `$XDG_PICTURES_DIR` (o `~/Imágenes` / `~/Pictures` / `$HOME`), con nombre `pulse-net_YYYY-MM-DD_HH-MM-SS.png`, aviso temporal en ventana y ruta impresa por `stdout`. El menú contextual con clic derecho ofrece acceso rápido a la captura y a los modos principales.
@@ -96,7 +96,7 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
 | **`T`** | Alternar tema: **Oscuro Moderno** $\leftrightarrow$ **Clásico Claro** |
 | **`A`** | Mostrar todas las interfaces activas apiladas |
 | **`I`** | Incluir u ocultar interfaces desconectadas (`DOWN`) |
-| **`1` / `2` / `3` / `4`** | Ver únicamente la interfaz `#1` (ej. `wlp3s0`), `#2`, `#3` o `#4` |
+| **`1` / `2` / `3` / `4`** | Ver únicamente la interfaz `#1`, `#2`, `#3` o `#4` (ordenadas: físicas alfabéticamente primero, luego virtuales) |
 | **Rueda / `↑` `↓` / `RePág` `AvPág`** | Desplazar verticalmente las tarjetas cuando hay más interfaces que el alto de pantalla |
 | **`Q` / `Esc`** | Cerrar el menú de escala o menú contextual si están abiertos, o salir de la aplicación |
 
