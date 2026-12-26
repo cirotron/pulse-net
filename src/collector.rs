@@ -254,7 +254,7 @@ fn format_mbps_exact(mbps: f64) -> String {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct TrafficSample {
     pub rx_bps: f64,
     pub tx_bps: f64,
@@ -262,6 +262,7 @@ pub struct TrafficSample {
     pub speed_known: bool,
     pub uses_wifi_rules: bool,
     pub uses_shared_medium: bool,
+    pub speed_source: Option<String>,
     pub dt_secs: f64,
     pub timestamp: Option<BootInstant>,
 }
@@ -310,6 +311,7 @@ impl InterfaceData {
                 speed_known: false,
                 uses_wifi_rules: false,
                 uses_shared_medium: false,
+                speed_source: None,
                 dt_secs: 0.0,
                 timestamp: None,
             });
@@ -368,7 +370,7 @@ impl InterfaceData {
             rx_peak_hold_until: None,
             tx_peak_hold_until: None,
             is_saturated: false,
-            last_sample_valid: true,
+            last_sample_valid: false,
             has_own_speed: false,
             speed_known: false,
             inherited_duplex: None,
@@ -550,6 +552,16 @@ impl InterfaceData {
             .map(|s| s.rx_bps + s.tx_bps)
             .unwrap_or(0.0);
         (max_v, avg_v, cur_v)
+    }
+
+    /// Indica si existe alguna muestra Half-Duplex / Wi-Fi dentro de la ventana de 300 s.
+    pub fn has_shared_medium_in_window(&self) -> bool {
+        let Some(ref_ts) = self.history.back().and_then(|s| s.timestamp) else {
+            return false;
+        };
+        self.history.iter().any(|s| {
+            s.uses_shared_medium && effective_dt_in_window(ref_ts, s).is_some()
+        })
     }
 }
 
@@ -827,6 +839,7 @@ impl NetworkCollector {
                             speed_known: entry.speed_known,
                             uses_wifi_rules: uses_wifi,
                             uses_shared_medium: uses_shared,
+                            speed_source: entry.inherited_speed_source.clone(),
                             dt_secs: dt,
                             timestamp: Some(now),
                         });
@@ -1111,38 +1124,72 @@ impl NetworkCollector {
             }
         }
 
-        if any_newer_probe {
-            // Actualizar estado vigente de virtuales sin pisar muestras históricas de otras placas
-            self.apply_virtual_inherited_speeds(None);
-        }
         if !historical_wifi_updates.is_empty() {
-            // Propagar corrección histórica únicamente a virtuales cuya fuente directa de velocidad
-            // (`inherited_speed_source`) sea la placa Wi-Fi que acaba de responder.
+            // Propagar corrección histórica usando la fuente guardada en cada muestra (`sample.speed_source`)
+            // o, si aún no existía al crearse la muestra, la fuente actual de la interfaz virtual.
+            // Se ejecuta ANTES de que `apply_virtual_inherited_speeds(None)` pueda limpiar `inherited_speed_source`
+            // ante un fallo de `iw` o un cambio de ruta.
             for iface in self.interfaces.values_mut() {
                 if iface.duplex == DuplexMode::Virtual && !iface.has_own_speed {
-                    let target_bps = iface
-                        .inherited_speed_source
-                        .as_deref()
-                        .and_then(|src| historical_wifi_updates.get(src).copied());
-                    if let Some((bps, known)) = target_bps {
-                        let uses_wifi = iface.uses_wifi_rules();
-                        let uses_shared = iface.uses_shared_medium();
-                        if let Some(sample) = iface
-                            .history
-                            .iter_mut()
-                            .rev()
-                            .find(|s| s.timestamp == Some(requested_at))
-                        {
+                    let current_src = iface.inherited_speed_source.clone();
+                    if let Some(sample) = iface
+                        .history
+                        .iter_mut()
+                        .rev()
+                        .find(|s| s.timestamp == Some(requested_at))
+                    {
+                        let matched = sample
+                            .speed_source
+                            .as_deref()
+                            .or(current_src.as_deref())
+                            .and_then(|src| {
+                                historical_wifi_updates
+                                    .get(src)
+                                    .copied()
+                                    .map(|(bps, known)| (src.to_string(), bps, known))
+                            });
+                        if let Some((src, bps, known)) = matched {
                             sample.negotiated_bps = bps;
                             sample.speed_known = known;
-                            sample.uses_wifi_rules = uses_wifi;
-                            sample.uses_shared_medium = uses_shared;
+                            sample.uses_wifi_rules = true;
+                            sample.uses_shared_medium = true;
+                            sample.speed_source = Some(src);
                         }
                     }
                 }
             }
         }
         if any_newer_probe {
+            // Actualizar estado vigente de virtuales sin pisar muestras históricas de otras placas
+            self.apply_virtual_inherited_speeds(None);
+        }
+        if !historical_wifi_updates.is_empty() || any_newer_probe {
+            // Para virtuales que recién descubrieron su vínculo Wi-Fi en esta respuesta (tenían speed_source=None),
+            // propagar también la corrección histórica si su fuente actual coincide con la placa que respondió.
+            for iface in self.interfaces.values_mut() {
+                if iface.duplex == DuplexMode::Virtual && !iface.has_own_speed {
+                    if let Some(src) = iface.inherited_speed_source.clone() {
+                        if let Some(&(bps, known)) = historical_wifi_updates.get(&src) {
+                            let uses_wifi = iface.uses_wifi_rules();
+                            let uses_shared = iface.uses_shared_medium();
+                            if let Some(sample) = iface
+                                .history
+                                .iter_mut()
+                                .rev()
+                                .find(|s| s.timestamp == Some(requested_at))
+                            {
+                                if sample.speed_source.is_none() {
+                                    sample.negotiated_bps = bps;
+                                    sample.speed_known = known;
+                                    sample.uses_wifi_rules = uses_wifi;
+                                    sample.uses_shared_medium = uses_shared;
+                                    sample.speed_source = Some(src);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             // Recalcular saturación DESPUÉS de propagar la corrección histórica a las virtuales
             for iface in self.interfaces.values_mut() {
                 let prev_sat = iface.is_saturated;
@@ -1187,17 +1234,24 @@ impl NetworkCollector {
             }
         }
 
-        // Precalcular mapa de padres para resolver cadenas anidadas (ej. eth0 -> bond0 -> bond0.10, o br0 -> eth0)
+        // Precalcular mapa de padres (soporta múltiples `lower_*` en bridges y bonds)
         // verificando que el supuesto padre exista y excluyendo dispositivos TUN/TAP (ej. vpn.casa)
         let known_names: BTreeSet<String> = self.interfaces.keys().cloned().collect();
-        let parent_map: BTreeMap<String, String> = self
+        let parent_map: BTreeMap<String, Vec<String>> = self
             .interfaces
             .keys()
-            .filter_map(|name| resolve_parent_iface(name, Some(&known_names)).map(|p| (name.clone(), p)))
+            .filter_map(|name| {
+                let parents = resolve_parent_ifaces(name, Some(&known_names));
+                if parents.is_empty() {
+                    None
+                } else {
+                    Some((name.clone(), parents))
+                }
+            })
             .collect();
 
         // Priorizar la interfaz de la ruta por defecto (/proc/net/route y /proc/net/ipv6_route),
-        // siguiendo la cadena de padres cuando la ruta sale por un bridge/bond/VLAN (descartando túneles TUN/WG).
+        // siguiendo la cadena de padres (incluyendo bridges/bonds con múltiples `lower_*`) y descartando túneles TUN/WG.
         let default_route_phy = default_route_physical_ifaces()
             .into_iter()
             .find_map(|name| {
@@ -1208,29 +1262,13 @@ impl NetworkCollector {
                 {
                     return None;
                 }
-                let mut cur = name.as_str();
-                let mut speed_hit: Option<(String, f64, DuplexMode)> = None;
-                let mut phys_dup: Option<DuplexMode> = None;
-                for _ in 0..8 {
-                    if speed_hit.is_none() {
-                        if let Some(&(bps, dup)) = known_by_name.get(cur) {
-                            speed_hit = Some((cur.to_string(), bps, dup));
-                        }
-                    }
-                    if phys_dup.is_none() {
-                        if let Some(&dup) = duplex_by_name.get(cur) {
-                            phys_dup = Some(dup);
-                        }
-                    }
-                    if speed_hit.is_some() && phys_dup.is_some() {
-                        break;
-                    }
-                    if let Some(next) = parent_map.get(cur) {
-                        cur = next.as_str();
-                    } else {
-                        break;
-                    }
-                }
+                let (speed_hit, phys_dup) = resolve_ancestors_from_parents(
+                    &name,
+                    true,
+                    &parent_map,
+                    &known_by_name,
+                    &duplex_by_name,
+                );
                 speed_hit.map(|(src, bps, dup)| (src, bps, phys_dup.unwrap_or(dup)))
             });
         let primary_phy = default_route_phy.or(fastest_phy);
@@ -1241,42 +1279,25 @@ impl NetworkCollector {
         //   pero hereda el modo dúplex del ancestro físico si posee cadena de padres.
         for iface in self.interfaces.values_mut() {
             if iface.duplex == DuplexMode::Virtual {
-                // Resolver dúplex del ancestro físico real independientemente de padres virtuales intermedios
-                let ancestor_duplex = parent_map.get(&iface.name).and_then(|first_parent| {
-                    let mut cur = first_parent.as_str();
-                    for _ in 0..8 {
-                        if let Some(&dup) = duplex_by_name.get(cur) {
-                            return Some(dup);
-                        }
-                        if let Some(next) = parent_map.get(cur) {
-                            cur = next.as_str();
-                        } else {
-                            break;
-                        }
-                    }
-                    None
-                });
+                let has_parents = parent_map.contains_key(&iface.name);
+                let (ancestor_speed, ancestor_duplex) = if has_parents {
+                    resolve_ancestors_from_parents(
+                        &iface.name,
+                        false,
+                        &parent_map,
+                        &known_by_name,
+                        &duplex_by_name,
+                    )
+                } else {
+                    (None, None)
+                };
 
                 if !iface.has_own_speed {
-                    let chosen: Option<(String, f64, DuplexMode)> =
-                        if let Some(first_parent) = parent_map.get(&iface.name) {
-                            let mut cur = first_parent.as_str();
-                            let mut found = None;
-                            for _ in 0..8 {
-                                if let Some(&(bps, dup)) = known_by_name.get(cur) {
-                                    found = Some((cur.to_string(), bps, dup));
-                                    break;
-                                }
-                                if let Some(next) = parent_map.get(cur) {
-                                    cur = next.as_str();
-                                } else {
-                                    break;
-                                }
-                            }
-                            found
-                        } else {
-                            primary_phy.clone()
-                        };
+                    let chosen: Option<(String, f64, DuplexMode)> = if has_parents {
+                        ancestor_speed
+                    } else {
+                        primary_phy.clone()
+                    };
                     let inherited_known = chosen.is_some();
                     let (inherited_src, inherited_bps, inherited_dup) = match chosen {
                         Some((src, bps, dup)) => {
@@ -1314,6 +1335,7 @@ impl NetworkCollector {
                         sample.speed_known = iface.speed_known;
                         sample.uses_wifi_rules = uses_wifi;
                         sample.uses_shared_medium = uses_shared;
+                        sample.speed_source = iface.inherited_speed_source.clone();
                     }
                 }
             }
@@ -1369,14 +1391,15 @@ fn default_route_physical_ifaces() -> Vec<String> {
     out
 }
 
-/// Resuelve el nombre de la interfaz padre para subinterfaces/VLANs vía `/sys/class/net/<iface>/lower_*`
-/// o, como respaldo, por `rsplit_once('.')` solo si no es TUN/TAP y el padre existe en `known_ifaces` o sysfs.
-pub(crate) fn resolve_parent_iface(
+/// Resuelve las interfaces inferiores (padres) vía `/sys/class/net/<iface>/lower_*`
+/// (soportando múltiples miembros en bridges y bonds) o, como respaldo, por `rsplit_once('.')`
+/// solo si no es TUN/TAP y el padre existe en `known_ifaces` o sysfs.
+pub(crate) fn resolve_parent_ifaces(
     name: &str,
     known_ifaces: Option<&BTreeSet<String>>,
-) -> Option<String> {
+) -> Vec<String> {
     if is_tun_device(name) {
-        return None;
+        return Vec::new();
     }
     if let Ok(entries) = fs::read_dir(format!("/sys/class/net/{}", name)) {
         let mut lowers = Vec::new();
@@ -1387,8 +1410,9 @@ pub(crate) fn resolve_parent_iface(
                 }
             }
         }
-        if lowers.len() == 1 {
-            return lowers.into_iter().next();
+        if !lowers.is_empty() {
+            lowers.sort();
+            return lowers;
         }
     }
     if let Some((prefix, suffix)) = name.rsplit_once('.') {
@@ -1401,11 +1425,94 @@ pub(crate) fn resolve_parent_iface(
                 None => true,
             };
             if parent_exists {
-                return Some(prefix.to_string());
+                return vec![prefix.to_string()];
             }
         }
     }
-    None
+    Vec::new()
+}
+
+/// Recorre la jerarquía de interfaces inferiores (`parent_map`, por niveles hasta profundidad 8)
+/// y devuelve `(mejor_velocidad_conocida, duplex_fisico)` eligiendo el miembro activo más rápido
+/// cuando un bridge o bond tiene múltiples `lower_*`.
+pub(crate) fn resolve_ancestors_from_parents(
+    start: &str,
+    include_start: bool,
+    parent_map: &BTreeMap<String, Vec<String>>,
+    known_by_name: &BTreeMap<String, (f64, DuplexMode)>,
+    duplex_by_name: &BTreeMap<String, DuplexMode>,
+) -> (Option<(String, f64, DuplexMode)>, Option<DuplexMode>) {
+    let mut visited: BTreeSet<String> = BTreeSet::new();
+    let mut frontier: Vec<String> = Vec::new();
+    visited.insert(start.to_string());
+
+    if include_start {
+        frontier.push(start.to_string());
+    } else if let Some(parents) = parent_map.get(start) {
+        for p in parents {
+            if visited.insert(p.clone()) {
+                frontier.push(p.clone());
+            }
+        }
+    }
+
+    let mut best_speed: Option<(String, f64, DuplexMode)> = None;
+    let mut best_duplex: Option<(f64, DuplexMode)> = None;
+
+    for _ in 0..8 {
+        if frontier.is_empty() {
+            break;
+        }
+        let mut level_best_speed: Option<(String, f64, DuplexMode)> = None;
+        let mut level_best_duplex: Option<(f64, DuplexMode)> = None;
+        let mut next_frontier: Vec<String> = Vec::new();
+
+        for node in &frontier {
+            if best_speed.is_none() {
+                if let Some(&(bps, dup)) = known_by_name.get(node) {
+                    let take = match &level_best_speed {
+                        Some((_, cur_bps, _)) => bps > *cur_bps,
+                        None => true,
+                    };
+                    if take {
+                        level_best_speed = Some((node.clone(), bps, dup));
+                    }
+                }
+            }
+            if best_duplex.is_none() {
+                if let Some(&dup) = duplex_by_name.get(node) {
+                    let score = known_by_name.get(node).map(|(b, _)| *b).unwrap_or(0.0);
+                    let take = match level_best_duplex {
+                        Some((cur_score, _)) => score > cur_score,
+                        None => true,
+                    };
+                    if take {
+                        level_best_duplex = Some((score, dup));
+                    }
+                }
+            }
+            if let Some(parents) = parent_map.get(node) {
+                for p in parents {
+                    if visited.insert(p.clone()) {
+                        next_frontier.push(p.clone());
+                    }
+                }
+            }
+        }
+
+        if best_speed.is_none() && level_best_speed.is_some() {
+            best_speed = level_best_speed;
+        }
+        if best_duplex.is_none() && level_best_duplex.is_some() {
+            best_duplex = level_best_duplex;
+        }
+        if best_speed.is_some() && best_duplex.is_some() {
+            break;
+        }
+        frontier = next_frontier;
+    }
+
+    (best_speed, best_duplex.map(|(_, d)| d))
 }
 
 fn read_iface_ifindex(name: &str) -> Option<u32> {
@@ -1813,6 +1920,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: false,
             uses_shared_medium: false,
+            speed_source: None,
             dt_secs: 1.0,
             timestamp: Some(t0),
         });
@@ -1824,6 +1932,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: false,
             uses_shared_medium: false,
+            speed_source: None,
             dt_secs: 1.0,
             timestamp: Some(t0 + Duration::from_secs(305)),
         });
@@ -1835,6 +1944,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: false,
             uses_shared_medium: false,
+            speed_source: None,
             dt_secs: 9.0,
             timestamp: Some(t0 + Duration::from_secs(314)),
         });
@@ -1880,6 +1990,7 @@ mod tests {
         wifi.is_up = true;
         wifi.negotiated_bps = 100_000_000.0;
         wifi.speed_known = false;
+        wifi.last_sample_valid = true;
         wifi.history.push_back(TrafficSample {
             rx_bps: 40_000_000.0,
             tx_bps: 40_000_000.0,
@@ -1887,6 +1998,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: true,
             uses_shared_medium: true,
+            speed_source: None,
             dt_secs: 1.0,
             timestamp: Some(now),
         });
@@ -1907,6 +2019,7 @@ mod tests {
         eth.is_up = true;
         eth.negotiated_bps = 100_000_000.0;
         eth.speed_known = true;
+        eth.last_sample_valid = true;
         eth.history.push_back(TrafficSample {
             rx_bps: 50_000_000.0,
             tx_bps: 50_000_000.0,
@@ -1914,6 +2027,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: false,
             uses_shared_medium: false,
+            speed_source: None,
             dt_secs: 1.0,
             timestamp: Some(now),
         });
@@ -1928,6 +2042,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: false,
             uses_shared_medium: false,
+            speed_source: None,
             dt_secs: 1.0,
             timestamp: Some(now + Duration::from_secs(1)),
         });
@@ -1993,6 +2108,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: true,
             uses_shared_medium: true,
+            speed_source: None,
             dt_secs: 1.0,
             timestamp: Some(t1),
         });
@@ -2003,6 +2119,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: true,
             uses_shared_medium: true,
+            speed_source: None,
             dt_secs: 1.0,
             timestamp: Some(t2),
         });
@@ -2082,6 +2199,7 @@ mod tests {
         tun.duplex = DuplexMode::Virtual;
         tun.is_up = true;
         tun.has_own_speed = false;
+        tun.last_sample_valid = true;
         tun.history.push_back(TrafficSample {
             rx_bps: 200_000_000.0,
             tx_bps: 200_000_000.0,
@@ -2089,6 +2207,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: false,
             uses_shared_medium: false,
+            speed_source: None,
             dt_secs: 1.0,
             timestamp: Some(now),
         });
@@ -2152,6 +2271,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: false,
             uses_shared_medium: false,
+            speed_source: None,
             dt_secs: 1.0,
             timestamp: Some(now),
         });
@@ -2265,6 +2385,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: true,
             uses_shared_medium: true,
+            speed_source: None,
             dt_secs: 1.0,
             timestamp: Some(now),
         };
@@ -2285,6 +2406,7 @@ mod tests {
         eth_hd.rx_phy_mbps = 100.0;
         collector.interfaces.insert("eth0".to_string(), eth_hd);
 
+        tun.last_sample_valid = true;
         tun.history.push_back(TrafficSample {
             rx_bps: 50_000_000.0,
             tx_bps: 45_000_000.0,
@@ -2292,6 +2414,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: false,
             uses_shared_medium: false,
+            speed_source: None,
             dt_secs: 1.0,
             timestamp: Some(now),
         });
@@ -2347,6 +2470,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: false,
             uses_shared_medium: false,
+            speed_source: None,
             dt_secs: 1.0,
             timestamp: Some(now),
         };
@@ -2367,6 +2491,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: false,
             uses_shared_medium: false, // tomada en Ethernet Full-Duplex -> pico es max=90M, no 180M
+            speed_source: None,
             dt_secs: 1.0,
             timestamp: Some(now),
         });
@@ -2382,11 +2507,10 @@ mod tests {
 
         // 7. VLAN con múltiples puntos (eth0.100.200) resuelve padre inmediato eth0.100;
         //    un túnel con punto (vpn.casa) sin padre existente devuelve None
-        assert_eq!(resolve_parent_iface("eth0.100.200", None).as_deref(), Some("eth0.100"));
+        assert_eq!(resolve_parent_ifaces("eth0.100.200", None), vec!["eth0.100".to_string()]);
         let known_set: BTreeSet<String> = ["eth0", "wlp3s0"].into_iter().map(String::from).collect();
-        assert_eq!(
-            resolve_parent_iface("vpn.casa", Some(&known_set)),
-            None,
+        assert!(
+            resolve_parent_ifaces("vpn.casa", Some(&known_set)).is_empty(),
             "Interfaz virtual con punto cuyo padre no existe no debe tratarse como VLAN"
         );
 
@@ -2405,6 +2529,7 @@ mod tests {
             speed_known: false,
             uses_wifi_rules: true,
             uses_shared_medium: true,
+            speed_source: None,
             dt_secs: 1.0,
             timestamp: Some(now),
         });
@@ -2459,6 +2584,7 @@ mod tests {
                 speed_known: true,
                 uses_wifi_rules: true,
                 uses_shared_medium: true,
+                speed_source: None,
                 dt_secs: 1.0,
                 timestamp: Some(t_old),
             });
@@ -2471,6 +2597,7 @@ mod tests {
                 speed_known: true,
                 uses_wifi_rules: true,
                 uses_shared_medium: true,
+                speed_source: None,
                 dt_secs: 1.0,
                 timestamp: Some(t_old),
             });
@@ -2504,6 +2631,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: true,
             uses_shared_medium: true,
+            speed_source: None,
             dt_secs: 1.0,
             timestamp: Some(t_old),
         });
@@ -2516,5 +2644,108 @@ mod tests {
             400_000_000.0,
             "Respuesta iw de wlan1 no debe alterar el historial de virtuales que dependen de otra placa"
         );
+    }
+
+    #[test]
+    fn test_tunnel_history_corrected_when_iw_fails_and_multi_lower_parents() {
+        // 1. Interfaz nueva arranca con last_sample_valid = false (no inventa 0 bps como válido)
+        let fresh = InterfaceData::new("eth0".to_string(), 0, 0, 0, 0);
+        assert!(
+            !fresh.last_sample_valid,
+            "Una interfaz recién creada debe iniciar con last_sample_valid=false"
+        );
+
+        // 2. Túnel conserva speed_source por muestra y se corrige a speed_known=false si iw falla
+        let mut collector = NetworkCollector::new();
+        collector.interfaces.clear();
+        let t1 = BootInstant::now();
+
+        let mut wifi = InterfaceData::new("wlp3s0".to_string(), 0, 0, 0, 0);
+        wifi.instance_id = 1;
+        wifi.is_wifi = true;
+        wifi.duplex = DuplexMode::HalfDuplexWifi;
+        wifi.is_up = true;
+        wifi.speed_known = true;
+        wifi.negotiated_bps = 520_000_000.0;
+        wifi.tx_phy_mbps = 520.0;
+        wifi.rx_phy_mbps = 520.0;
+        wifi.last_sample_valid = true;
+        wifi.history.push_back(TrafficSample {
+            rx_bps: 80_000_000.0,
+            tx_bps: 0.0,
+            negotiated_bps: 520_000_000.0,
+            speed_known: true,
+            uses_wifi_rules: true,
+            uses_shared_medium: true,
+            speed_source: None,
+            dt_secs: 1.0,
+            timestamp: Some(t1),
+        });
+        collector.interfaces.insert("wlp3s0".to_string(), wifi);
+
+        let mut tun = InterfaceData::new("tailscale0".to_string(), 0, 0, 0, 0);
+        tun.is_wifi = false;
+        tun.duplex = DuplexMode::Virtual;
+        tun.is_up = true;
+        tun.has_own_speed = false;
+        tun.speed_known = true;
+        tun.negotiated_bps = 520_000_000.0;
+        tun.inherited_duplex = Some(DuplexMode::HalfDuplexWifi);
+        tun.inherited_speed_source = Some("wlp3s0".to_string());
+        tun.last_sample_valid = true;
+        tun.history.push_back(TrafficSample {
+            rx_bps: 80_000_000.0,
+            tx_bps: 0.0,
+            negotiated_bps: 520_000_000.0,
+            speed_known: true,
+            uses_wifi_rules: true,
+            uses_shared_medium: true,
+            speed_source: Some("wlp3s0".to_string()),
+            dt_secs: 1.0,
+            timestamp: Some(t1),
+        });
+        collector.interfaces.insert("tailscale0".to_string(), tun);
+
+        // iw falla (output = None): wlp3s0 pierde speed_known y el túnel pierde inherited_speed_source,
+        // pero la muestra histórica en t1 debe actualizarse igualmente a speed_known=false.
+        collector.apply_wifi_link_results(t1, vec![("wlp3s0".to_string(), Some(1), None)]);
+        let ts = collector.interfaces.get("tailscale0").unwrap();
+        let sample_t1 = ts.history.back().unwrap();
+        assert!(!ts.speed_known, "El túnel debe quedar sin velocidad conocida tras fallo de iw");
+        assert!(
+            !sample_t1.speed_known,
+            "La muestra histórica t1 del túnel debe marcarse speed_known=false al fallar iw"
+        );
+        assert!(!ts.is_saturated, "No debe alertar saturación tras fallo de iw");
+
+        // 3. Bridges y bonds con múltiples lower_* resuelven el ancestro activo más rápido y su dúplex
+        let mut parent_map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        parent_map.insert(
+            "br0".to_string(),
+            vec!["eth0".to_string(), "eth1".to_string()],
+        );
+        parent_map.insert("br0.10".to_string(), vec!["br0".to_string()]);
+
+        let mut known_by_name: BTreeMap<String, (f64, DuplexMode)> = BTreeMap::new();
+        known_by_name.insert("eth0".to_string(), (100_000_000.0, DuplexMode::HalfDuplexWired));
+        known_by_name.insert("eth1".to_string(), (1_000_000_000.0, DuplexMode::FullDuplex));
+
+        let mut duplex_by_name: BTreeMap<String, DuplexMode> = BTreeMap::new();
+        duplex_by_name.insert("eth0".to_string(), DuplexMode::HalfDuplexWired);
+        duplex_by_name.insert("eth1".to_string(), DuplexMode::FullDuplex);
+
+        let (spd, dup) = resolve_ancestors_from_parents(
+            "br0.10",
+            false,
+            &parent_map,
+            &known_by_name,
+            &duplex_by_name,
+        );
+        assert_eq!(
+            spd,
+            Some(("eth1".to_string(), 1_000_000_000.0, DuplexMode::FullDuplex)),
+            "Bridge/VLAN con múltiples lower_* debe elegir el miembro activo más rápido"
+        );
+        assert_eq!(dup, Some(DuplexMode::FullDuplex));
     }
 }

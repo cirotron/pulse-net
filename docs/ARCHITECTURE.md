@@ -33,7 +33,7 @@ flowchart LR
 
 En el protocolo X11 core, una solicitud `PutImage` está acotada por `max-request-length` (típicamente 256 KB sin la extensión `BIG-REQUESTS`; aunque `x11rb` negocia `BIG-REQUESTS` si el servidor la soporta, exceder el límite máximo del servidor provoca un fallo local `MaximumRequestLengthExceeded`).
 
-En [`src/main.rs`](../src/main.rs), la función `present_buffer_chunked` divide automáticamente el framebuffer BGRA (4 bytes/píxel en servidores X11 de profundidad 24/32 bits) en franjas horizontales de hasta 64 KB (y subdivide en bloques horizontales si el ancho supera `16.384 px`, acotando coordenadas a `i16::MAX`), garantizando compatibilidad con cualquier servidor X11 y evitando picos de buffer al redimensionar la ventana. Además, la ventana acota su altura al alto de pantalla (`<= u16::MAX`) y actualiza dinámicamente `WM_NORMAL_HINTS` (`420×251 px` en modo normal, `420×349 px` con cajón de procesos y `270×125 px` en Mini-Desklet).
+En [`src/main.rs`](../src/main.rs), la función `present_buffer_chunked` divide automáticamente el framebuffer BGRA (4 bytes/píxel en servidores X11 TrueColor de profundidad 24/32 bits) en franjas horizontales de hasta 64 KB (y subdivide en bloques horizontales si el ancho supera `16.384 px`, hasta el límite de `32.767 px` por eje que impone `INT16` en el protocolo X11 `PutImage`), evitando exceder `max-request-length` y evitando picos de buffer al redimensionar la ventana. Además, la ventana acota su altura al alto de pantalla (`<= u16::MAX`) y actualiza dinámicamente `WM_NORMAL_HINTS` (`420×251 px` en modo normal, `420×349 px` con cajón de procesos y `270×125 px` en Mini-Desklet).
 
 ---
 

@@ -955,7 +955,7 @@ impl PulseNetRenderer {
         }
 
         let show_hd_curve = style == GraphStyle::ClassicMrtg
-            && iface.uses_shared_medium()
+            && (iface.uses_shared_medium() || iface.has_shared_medium_in_window())
             && show_half_duplex_total;
         let footer_h = if show_hd_curve { 56.0 } else { 42.0 };
         let plot_left = x + 114.0;
@@ -1169,7 +1169,7 @@ impl PulseNetRenderer {
                 }
             }
 
-            if style == GraphStyle::ClassicMrtg && iface.uses_shared_medium() && show_half_duplex_total {
+            if show_hd_curve {
                 for hd_pts in &hd_segs {
                     if hd_pts.len() >= 2 {
                         self.fill_area_under_curve(hd_pts, plot_bottom, pal.hd_fill);
@@ -1401,7 +1401,11 @@ impl PulseNetRenderer {
 
         if show_hd_curve {
             let (hd_max, hd_avg, hd_cur) = iface.stats_total_half_duplex();
-            let (hd_cur_s, hd_cur_p5, hd_cur_p4) = fmt_cur(hd_cur);
+            let (hd_cur_s, hd_cur_p5, hd_cur_p4) = if iface.uses_shared_medium() {
+                fmt_cur(hd_cur)
+            } else {
+                ("N/D".to_string(), "  N/D".to_string(), " N/D".to_string())
+            };
             let leg_y3 = leg_y2 + 13.0;
             let hd_full = format!(
                 "┈ Canal (RX+TX):  Máx: {:>10} ({:>5.1}%)   Prom: {:>10} ({:>5.1}%)   Actual: {:>10} ({})  [Half-Duplex]",
@@ -2244,6 +2248,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: true,
             uses_shared_medium: true,
+            speed_source: None,
             dt_secs: 1.0,
             timestamp: Some(now),
         });
@@ -2566,5 +2571,94 @@ mod tests {
         assert!(r_mini.context_box_hitbox.is_some());
         assert_eq!(r_mini.context_item_hitboxes[0].1, ContextAction::SaveScreenshot);
         assert_ne!(mini_clean, r_mini.x11_bgra_buf, "El toast/menú en Mini-Desklet debe dibujarse sobre el frame");
+    }
+
+    #[test]
+    fn test_historical_half_duplex_curve_survives_switch_to_full_duplex() {
+        let now = crate::collector::BootInstant::now();
+        let mut tun = make_dummy_iface("tailscale0");
+        tun.is_wifi = false;
+        tun.duplex = crate::collector::DuplexMode::Virtual;
+        // Ahora heredando Ethernet Full-Duplex (uses_shared_medium() == false)
+        tun.inherited_duplex = Some(crate::collector::DuplexMode::FullDuplex);
+        tun.speed_known = true;
+        tun.negotiated_bps = 100_000_000.0;
+        tun.last_sample_valid = true;
+        tun.history.clear();
+        for i in 0..4u64 {
+            tun.history.push_back(crate::collector::TrafficSample {
+                rx_bps: 30_000_000.0,
+                tx_bps: 30_000_000.0,
+                negotiated_bps: 100_000_000.0,
+                speed_known: true,
+                uses_wifi_rules: true,
+                uses_shared_medium: true,
+                speed_source: Some("wlp3s0".to_string()),
+                dt_secs: 1.0,
+                timestamp: Some(now - std::time::Duration::from_secs(10 - i)),
+            });
+        }
+        tun.history.push_back(crate::collector::TrafficSample {
+            rx_bps: 20_000_000.0,
+            tx_bps: 10_000_000.0,
+            negotiated_bps: 100_000_000.0,
+            speed_known: true,
+            uses_wifi_rules: false,
+            uses_shared_medium: false,
+            speed_source: Some("eth0".to_string()),
+            dt_secs: 1.0,
+            timestamp: Some(now),
+        });
+        assert!(!tun.uses_shared_medium());
+        assert!(tun.has_shared_medium_in_window());
+
+        let refs = vec![&tun];
+        let popup = ScalePopupState::new();
+        let mut scroll_on = 0usize;
+        let mut r_hd_on = MrtgRenderer::new(880, ideal_window_height(1, false));
+        r_hd_on.render(
+            &refs,
+            ScaleMode::UnscaledPhy100,
+            ScaleType::Linear,
+            ThemeMode::DarkMrtg,
+            GraphStyle::ClassicMrtg,
+            true,
+            "Solo tailscale0",
+            &popup,
+            FreezeState::default(),
+            &[],
+            ProcessQueryStatus::Ready,
+            true,
+            false,
+            false,
+            false,
+            &mut scroll_on,
+        );
+
+        let mut scroll_off = 0usize;
+        let mut r_hd_off = MrtgRenderer::new(880, ideal_window_height(1, false));
+        r_hd_off.render(
+            &refs,
+            ScaleMode::UnscaledPhy100,
+            ScaleType::Linear,
+            ThemeMode::DarkMrtg,
+            GraphStyle::ClassicMrtg,
+            false,
+            "Solo tailscale0",
+            &popup,
+            FreezeState::default(),
+            &[],
+            ProcessQueryStatus::Ready,
+            true,
+            false,
+            false,
+            false,
+            &mut scroll_off,
+        );
+
+        assert_ne!(
+            r_hd_on.x11_bgra_buf, r_hd_off.x11_bgra_buf,
+            "La curva histórica Half-Duplex debe seguir dibujándose tras cambiar a Full-Duplex mientras haya muestras compartidas en ventana"
+        );
     }
 }

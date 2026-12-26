@@ -137,6 +137,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         || prog_name.ends_with("pnet-min")
         || prog_name.ends_with("mrtg-minimal");
     let mut filter_mode = FilterMode::AllActive;
+    let mut cli_iface_arg: Option<String> = None;
     let mut scale_mode = ScaleMode::UnscaledPhy100;
     let mut scale_type = ScaleType::Linear;
     let mut graph_style = GraphStyle::ClassicMrtg;
@@ -204,6 +205,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 process::exit(1);
             }
             other => {
+                if let Some(prev) = &cli_iface_arg {
+                    eprintln!(
+                        "Error: argumento posicional inesperado '{}' (ya se especificó la interfaz '{}'; solo se admite una interfaz).",
+                        other, prev
+                    );
+                    process::exit(1);
+                }
+                cli_iface_arg = Some(other.to_string());
                 filter_mode = FilterMode::SingleName(other.to_string());
             }
         }
@@ -990,6 +999,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 collector.ip_map_available,
             ));
             refresh_frozen_procs_once = false;
+            freeze_state.procs_post_pause = true;
             needs_redraw = true;
         } else if async_updated && !freeze_state.is_frozen {
             needs_redraw = true;

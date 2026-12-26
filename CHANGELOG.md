@@ -13,6 +13,14 @@ Registro cronológico completo de todas las funcionalidades, migraciones, audito
   - Las capturas se guardan limpias (antes de dibujar overlays de menú o toast) en `$XDG_PICTURES_DIR` (`~/.config/user-dirs.dirs` → `~/Imágenes` → `~/Pictures` → `$HOME` → `.`) como `pulse-net_YYYY-MM-DD_HH-MM-SS.png` (con sufijo `_1`, `_2`, ... ante colisiones), muestran un aviso temporal en la ventana durante `2,5 s` e imprimen la ruta en `stdout`.
   - Agregados tests unitarios para `draw_context_menu` / `draw_toast` (normal y Mini-Desklet) y para `local_timestamp_slug` / `unique_screenshot_path`.
 
+### Corregido
+- **Correlación histórica por muestra (`speed_source`):** `TrafficSample` guarda la interfaz física de origen (`speed_source: Option<String>`), permitiendo corregir muestras históricas de túneles/VLANs incluso si `iw` falla o la ruta cambia antes de recibir la respuesta.
+- **Bridges y bonds con múltiples `lower_*`:** `resolve_parent_ifaces()` y `resolve_ancestors_from_parents()` recorren todos los enlaces inferiores de `/sys/class/net/<iface>/lower_*`, eligiendo el miembro activo más rápido con velocidad conocida y su modo dúplex.
+- **Pausa con consulta `ss` en curso:** Si se pausa mientras el cajón está en estado `Loading`, al llegar la respuesta se marca `procs_post_pause = true` (`[actuales, post-pausa]`).
+- **Historial Half-Duplex al cambiar de vínculo:** La curva y leyenda `RX+TX` siguen mostrándose mientras existan muestras históricas de medio compartido dentro de la ventana de `300 s`, incluso tras cambiar a Ethernet Full-Duplex (mostrando `Actual: N/D`).
+- **Estado inicial y validación CLI:** Las interfaces recién detectadas inician con `last_sample_valid = false` hasta completar su primer intervalo de medición; la CLI rechaza múltiples interfaces posicionales con mensaje de error en lugar de descartar la primera en silencio.
+- **CI y documentación:** Aislado `test_iw_late_response_does_not_overwrite_newer_sample` respecto de las interfaces reales del host, eliminada la clave redundante `homepage` en `Cargo.toml`, y precisadas las notas técnicas en `ARCHITECTURE.md`, `NETWORK_MODEL.md` y `README.md`.
+
 ---
 
 ## [0.1.0] — 2026-12-25
