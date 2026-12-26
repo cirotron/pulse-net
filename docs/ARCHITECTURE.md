@@ -23,9 +23,10 @@ flowchart LR
     E -->|PutImage por franjas| F["Ventana X11 / XWayland"]
 ```
 
-* **`tiny-skia` (`no-default-features`, con `simd`):** Rasterizador vectorial 2D de alta velocidad con instrucciones SIMD en CPU (SSE2 por defecto en `x86_64`). Dibuja polígonos con antialiasing (el área verde de RX y el área ámbar Half-Duplex) y trazos punteados; el cuadro completo —geometría + texto con `ab_glyph` + conversión BGRA— toma **~7–12 ms por cuadro** en ventana estándar (`880×251 px`, variando según hardware y complejidad de las curvas, y escalando con la resolución; ~25 ms a `1920×1020`, con cerca de la mitad del tiempo en rasterizado de texto).
+* **`tiny-skia` (`no-default-features`, con `simd` y `png-format`):** Rasterizador vectorial 2D de alta velocidad con instrucciones SIMD en CPU (SSE2 por defecto en `x86_64`) y codificación PNG nativa para capturas de ventana. Dibuja polígonos con antialiasing (el área verde de RX y el área ámbar Half-Duplex) y trazos punteados; el cuadro completo —geometría + texto con `ab_glyph` + conversión BGRA— toma **~7–12 ms por cuadro** en ventana estándar (`880×251 px`, variando según hardware y complejidad de las curvas, y escalando con la resolución; ~25 ms a `1920×1020`, con cerca de la mitad del tiempo en rasterizado de texto).
 * **`ab_glyph`:** Rasterizador directo de glifos TrueType (`DejaVu Sans Mono`, `Liberation Mono` o la fuente resuelta vía `fc-match monospace`) sobre el buffer de píxeles sin depender de `Pango`, `Cairo` ni `HarfBuzz`.
 * **`x11rb`:** Cliente puro en Rust del protocolo X11 sin librerías C intermedias.
+* **`libc`:** Definiciones ABI portables para `clock_gettime(CLOCK_BOOTTIME)`, `time` y `localtime_r` (seguro en Linux de 32 bits con `time64`).
 
 ---
 

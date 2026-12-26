@@ -1029,7 +1029,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .file_name()
                         .and_then(|n| n.to_str())
                         .unwrap_or("captura.png");
-                    println!("Captura guardada: {}", path.display());
+                    let _ = writeln!(std::io::stdout(), "Captura guardada: {}", path.display());
                     toast = Some((
                         format!("✓ Captura: {}", fname),
                         false,
@@ -1037,7 +1037,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ));
                 }
                 Err(e) => {
-                    eprintln!("Error al guardar captura PNG: {}", e);
+                    let _ = writeln!(std::io::stderr(), "Error al guardar captura PNG: {}", e);
                     toast = Some((
                         format!("Error al guardar PNG: {}", e),
                         true,
@@ -1142,7 +1142,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if pending_screenshot {
                 pending_screenshot = false;
                 if let Err(msg) = screenshot_worker.enqueue(renderer.pixmap.clone()) {
-                    eprintln!("Error al guardar captura PNG: {}", msg);
+                    let _ = writeln!(std::io::stderr(), "Error al guardar captura PNG: {}", msg);
                     toast = Some((
                         msg.to_string(),
                         true,
@@ -1494,8 +1494,12 @@ impl Drop for ScreenshotWorker {
         }
         while let Ok(res) = self.res_rx.try_recv() {
             match res {
-                Ok(path) => println!("Captura guardada: {}", path.display()),
-                Err(e) => eprintln!("Error al guardar captura PNG: {}", e),
+                Ok(path) => {
+                    let _ = writeln!(std::io::stdout(), "Captura guardada: {}", path.display());
+                }
+                Err(e) => {
+                    let _ = writeln!(std::io::stderr(), "Error al guardar captura PNG: {}", e);
+                }
             }
         }
     }

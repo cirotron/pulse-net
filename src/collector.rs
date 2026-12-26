@@ -817,20 +817,26 @@ impl NetworkCollector {
                         entry.rx_packets_delta = d_rx_pkt;
                         entry.tx_packets_delta = d_tx_pkt;
 
-                        // Retención de pico basada en tiempo real (3s de retención + decaimiento solo por el tiempo vencido)
+                        // Retención de pico basada en tiempo real (3s de retención + decaimiento solo por el tiempo vencido).
+                        // Usar el delta desde `window_now` evita decaer dos veces si hubo fallos previos de `/proc/net/dev`.
+                        let peak_dt = entry
+                            .window_now
+                            .map(|prev| now.saturating_duration_since(prev).as_secs_f64())
+                            .unwrap_or(dt)
+                            .max(0.05);
                         update_peak_hold(
                             &mut entry.rx_peak_hold_bps,
                             &mut entry.rx_peak_hold_until,
                             rx_bps,
                             now,
-                            dt,
+                            peak_dt,
                         );
                         update_peak_hold(
                             &mut entry.tx_peak_hold_bps,
                             &mut entry.tx_peak_hold_until,
                             tx_bps,
                             now,
-                            dt,
+                            peak_dt,
                         );
 
                         if entry.history.len() >= HISTORY_LEN {
