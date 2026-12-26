@@ -21,19 +21,13 @@ impl BootInstant {
     pub fn now() -> Self {
         #[cfg(target_os = "linux")]
         {
-            #[repr(C)]
-            struct Timespec {
-                tv_sec: std::ffi::c_long,
-                tv_nsec: std::ffi::c_long,
-            }
-            extern "C" {
-                fn clock_gettime(clk_id: i32, tp: *mut Timespec) -> i32;
-            }
-            const CLOCK_BOOTTIME: i32 = 7;
-            let mut ts = Timespec { tv_sec: 0, tv_nsec: 0 };
-            let rc = unsafe { clock_gettime(CLOCK_BOOTTIME, &mut ts) };
-            if rc == 0 && ts.tv_sec >= 0 && ts.tv_nsec >= 0 {
-                return Self(Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32));
+            let mut ts = std::mem::MaybeUninit::<libc::timespec>::zeroed();
+            let rc = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, ts.as_mut_ptr()) };
+            if rc == 0 {
+                let ts = unsafe { ts.assume_init() };
+                if ts.tv_sec >= 0 && ts.tv_nsec >= 0 {
+                    return Self(Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32));
+                }
             }
         }
         use std::sync::OnceLock;
@@ -297,6 +291,7 @@ pub struct InterfaceData {
     pub inherited_duplex: Option<DuplexMode>,
     pub inherited_speed_source: Option<String>,
     pub last_wifi_probe_ts: Option<BootInstant>,
+    pub window_now: Option<BootInstant>,
     pub history: VecDeque<TrafficSample>,
 }
 
@@ -376,6 +371,7 @@ impl InterfaceData {
             inherited_duplex: None,
             inherited_speed_source: None,
             last_wifi_probe_ts: None,
+            window_now: None,
             history,
         }
     }
@@ -409,7 +405,7 @@ impl InterfaceData {
             ScaleMode::FixedMbps(mbps) => mbps.clamp(0.1, MAX_ISP_MBPS) * 1_000_000.0,
             ScaleMode::AutoScale => {
                 let mut peak = 100_000.0_f64; // mínimo 100 Kbps en auto-escala (115 Kbps tras *1.15)
-                if let Some(ref_ts) = self.history.back().and_then(|s| s.timestamp) {
+                if let Some(ref_ts) = self.window_ref_ts() {
                     for s in &self.history {
                         if effective_dt_in_window(ref_ts, s).is_some() {
                             let v = if s.uses_shared_medium {
@@ -473,11 +469,21 @@ impl InterfaceData {
         self.is_saturated = tot_rate >= (ref_bps * sat_thresh);
     }
 
+    /// Marca temporal de referencia para la ventana de 300 s (avanza aunque falle `/proc/net/dev`).
+    pub fn window_ref_ts(&self) -> Option<BootInstant> {
+        let last_sample = self.history.back().and_then(|s| s.timestamp);
+        match (self.window_now, last_sample) {
+            (Some(w), Some(s)) => Some(w.max(s)),
+            (Some(w), None) => Some(w),
+            (None, s) => s,
+        }
+    }
+
     pub fn stats_rx(&self) -> (f64, f64, f64) {
         let mut max_v = 0.0_f64;
         let mut weighted_sum = 0.0_f64;
         let mut total_dt = 0.0_f64;
-        if let Some(ref_ts) = self.history.back().and_then(|s| s.timestamp) {
+        if let Some(ref_ts) = self.window_ref_ts() {
             for s in &self.history {
                 if let Some(clipped_dt) = effective_dt_in_window(ref_ts, s) {
                     if s.rx_bps > max_v {
@@ -501,7 +507,7 @@ impl InterfaceData {
         let mut max_v = 0.0_f64;
         let mut weighted_sum = 0.0_f64;
         let mut total_dt = 0.0_f64;
-        if let Some(ref_ts) = self.history.back().and_then(|s| s.timestamp) {
+        if let Some(ref_ts) = self.window_ref_ts() {
             for s in &self.history {
                 if let Some(clipped_dt) = effective_dt_in_window(ref_ts, s) {
                     if s.tx_bps > max_v {
@@ -525,7 +531,7 @@ impl InterfaceData {
         let mut max_v = 0.0_f64;
         let mut weighted_sum = 0.0_f64;
         let mut total_dt = 0.0_f64;
-        if let Some(ref_ts) = self.history.back().and_then(|s| s.timestamp) {
+        if let Some(ref_ts) = self.window_ref_ts() {
             for s in &self.history {
                 if !s.uses_shared_medium {
                     continue;
@@ -556,7 +562,7 @@ impl InterfaceData {
 
     /// Indica si existe alguna muestra Half-Duplex / Wi-Fi dentro de la ventana de 300 s.
     pub fn has_shared_medium_in_window(&self) -> bool {
-        let Some(ref_ts) = self.history.back().and_then(|s| s.timestamp) else {
+        let Some(ref_ts) = self.window_ref_ts() else {
             return false;
         };
         self.history.iter().any(|s| {
@@ -875,6 +881,10 @@ impl NetworkCollector {
                 iface.tx_packets_delta = 0;
                 iface.is_saturated = false;
             }
+        }
+        // Avanzar el reloj de referencia de la ventana de 300 s incluso si /proc/net/dev falló
+        for iface in self.interfaces.values_mut() {
+            iface.window_now = Some(now);
         }
 
         self.tick_counter += 1;
@@ -1498,53 +1508,59 @@ pub(crate) fn resolve_ancestors_from_parents(
         None
     }
 
-    let mut visited: BTreeSet<String> = BTreeSet::new();
-    let mut frontier: Vec<String> = Vec::new();
-    visited.insert(start.to_string());
-
-    if include_start {
-        frontier.push(start.to_string());
-    } else if let Some(parents) = parent_map.get(start) {
-        for p in parents {
-            if visited.insert(p.clone()) {
-                frontier.push(p.clone());
-            }
+    fn resolve_speed_by_branch(
+        node: &str,
+        include_node: bool,
+        depth: usize,
+        path_visited: &mut BTreeSet<String>,
+        parent_map: &BTreeMap<String, Vec<String>>,
+        known_by_name: &BTreeMap<String, (f64, DuplexMode)>,
+    ) -> Option<(String, f64, DuplexMode)> {
+        if depth > 8 {
+            return None;
         }
-    }
-
-    let mut best_speed: Option<(String, f64, DuplexMode)> = None;
-    for _ in 0..8 {
-        if frontier.is_empty() {
-            break;
-        }
-        let mut level_best_speed: Option<(String, f64, DuplexMode)> = None;
-        let mut next_frontier: Vec<String> = Vec::new();
-
-        for node in &frontier {
+        if include_node {
             if let Some(&(bps, dup)) = known_by_name.get(node) {
-                let take = match &level_best_speed {
-                    Some((_, cur_bps, _)) => bps > *cur_bps,
-                    None => true,
-                };
-                if take {
-                    level_best_speed = Some((node.clone(), bps, dup));
-                }
+                // Cada rama se detiene en su ancestro conocido más cercano (ej. bond0 2G sobre eth0/eth1)
+                return Some((node.to_string(), bps, dup));
             }
-            if let Some(parents) = parent_map.get(node) {
-                for p in parents {
-                    if visited.insert(p.clone()) {
-                        next_frontier.push(p.clone());
+        }
+        let parents = parent_map.get(node)?;
+        let mut best: Option<(String, f64, DuplexMode)> = None;
+        for p in parents {
+            if path_visited.insert(p.clone()) {
+                if let Some(cand) = resolve_speed_by_branch(
+                    p,
+                    true,
+                    depth + 1,
+                    path_visited,
+                    parent_map,
+                    known_by_name,
+                ) {
+                    let take = match &best {
+                        Some((_, cur_bps, _)) => cand.1 > *cur_bps,
+                        None => true,
+                    };
+                    if take {
+                        best = Some(cand);
                     }
                 }
+                path_visited.remove(p);
             }
         }
-
-        if let Some(hit) = level_best_speed {
-            best_speed = Some(hit);
-            break;
-        }
-        frontier = next_frontier;
+        best
     }
+
+    let mut path_visited: BTreeSet<String> = BTreeSet::new();
+    path_visited.insert(start.to_string());
+    let best_speed = resolve_speed_by_branch(
+        start,
+        include_start,
+        0,
+        &mut path_visited,
+        parent_map,
+        known_by_name,
+    );
 
     // Resolver el dúplex físico exclusivamente desde la rama del nodo ganador de velocidad
     // (si esa rama no tiene ancestro físico resoluble, se deja en None para no mezclar con otra placa).
@@ -2145,6 +2161,7 @@ mod tests {
         wifi.duplex = DuplexMode::HalfDuplexWifi;
         wifi.is_up = true;
         wifi.speed_known = true;
+        wifi.last_sample_valid = true;
         wifi.negotiated_bps = 520_000_000.0;
         wifi.history.clear();
         wifi.history.push_back(TrafficSample {
@@ -2195,9 +2212,15 @@ mod tests {
         assert_eq!(w_ord.negotiated_bps, 520_000_000.0, "Respuesta iw fuera de orden no debe pisar una más nueva");
 
         // 3) Respuesta de una instancia desconectada (instance_id=6 != 7) debe descartarse por completo
-        collector.apply_wifi_link_results(t2, vec![("wlp3s0".to_string(), Some(6), Some(iw_out))]);
+        collector.apply_wifi_link_results(t2, vec![("wlp3s0".to_string(), Some(6), Some(iw_out.clone()))]);
         let w2 = collector.interfaces.get("wlp3s0").unwrap();
         assert_eq!(w2.negotiated_bps, 520_000_000.0, "instance_id viejo debe ignorarse");
+
+        // 4) Caso complementario: si la respuesta de t2 informa PHY=130M (con tráfico t2=200M >= 65% de 130M),
+        //    SÍ debe activarse la saturación (verifica que last_sample_valid=true ejerce update_saturation)
+        collector.apply_wifi_link_results(t2, vec![("wlp3s0".to_string(), Some(7), Some(iw_out))]);
+        let w3 = collector.interfaces.get("wlp3s0").unwrap();
+        assert!(w3.is_saturated, "t2 con 200M sobre PHY de 130M debe activar saturación");
     }
 
     #[test]
@@ -2712,6 +2735,7 @@ mod tests {
         wifi.duplex = DuplexMode::HalfDuplexWifi;
         wifi.is_up = true;
         wifi.speed_known = true;
+        wifi.last_sample_valid = true;
         wifi.negotiated_bps = 520_000_000.0;
         wifi.tx_phy_mbps = 520.0;
         wifi.rx_phy_mbps = 520.0;
@@ -2841,6 +2865,45 @@ mod tests {
             orphan_dup, None,
             "Si la rama ganadora no tiene ancestro físico, no debe mezclar el dúplex de otra rama"
         );
+
+        // 4c. Bridge con ramas a distinta profundidad: eth0 (100M, nivel 1) vs vlan_nospeed -> eth1 (1G, nivel 2)
+        //     debe descubrir eth1 (1G) y no detenerse en eth0 (100M).
+        parent_map.insert(
+            "br_nested".to_string(),
+            vec!["eth0".to_string(), "vlan_nospeed".to_string()],
+        );
+        parent_map.insert("vlan_nospeed".to_string(), vec!["eth1".to_string()]);
+        let (nested_spd, nested_dup) = resolve_ancestors_from_parents(
+            "br_nested",
+            false,
+            &parent_map,
+            &known_by_name,
+            &duplex_by_name,
+        );
+        assert_eq!(
+            nested_spd,
+            Some(("eth1".to_string(), 1_000_000_000.0, DuplexMode::FullDuplex)),
+            "Debe explorar todas las ramas y elegir eth1 (1G) aunque esté a mayor profundidad que eth0 (100M)"
+        );
+        assert_eq!(nested_dup, Some(DuplexMode::FullDuplex));
+
+        // 4d. Si /proc/net/dev falla durante 10 min, window_now avanza y expira muestras > 300 s
+        let mut stale = InterfaceData::new("eth0".to_string(), 0, 0, 0, 0);
+        stale.history.push_back(TrafficSample {
+            rx_bps: 100_000_000.0,
+            tx_bps: 0.0,
+            negotiated_bps: 1_000_000_000.0,
+            speed_known: true,
+            uses_wifi_rules: false,
+            uses_shared_medium: false,
+            speed_source: None,
+            dt_secs: 1.0,
+            timestamp: Some(t1),
+        });
+        stale.window_now = Some(t1 + Duration::from_secs(600));
+        let (stale_max, stale_avg, _) = stale.stats_rx();
+        assert_eq!(stale_max, 0.0, "Muestras > 300 s respecto a window_now deben expirar");
+        assert_eq!(stale_avg, 0.0);
 
         // 5. Si una virtual adquiere has_own_speed=true mientras iw está en vuelo, una muestra
         //    histórica previa que guardó speed_source="wlp3s0" debe corregirse igual.

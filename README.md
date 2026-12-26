@@ -86,10 +86,10 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
 | **`M` / `D`** | Alternar modo **Mini-Desklet compacto** flotante (*Always-on-Top*, primera interfaz visible) |
 | **`P`** | Mostrar u ocultar el **cajón de procesos y sockets activos** (`ss -tupn`, deshabilitado en `--minimal`) |
 | **Doble Clic en un Gráfico** | Aislar **únicamente ese gráfico** achicando la ventana (o restaurar todas las interfaces) |
-| **Clic Izquierdo en Eje Y** | Abrir el selector interactivo de escala del 100% (admite escritura manual de $0.1$ a $10\,000\,000$ Mbps + `Enter`) |
+| **Clic Izquierdo en Eje Y** | Abrir el selector interactivo de escala del 100% (admite escritura manual de $0.1$ a $10\,000\,000$ Mbps, redondeada a 3 decimales, + `Enter`) |
 | **Rueda del Mouse en Eje Y** | Subir / bajar instantáneamente entre escalas predefinidas |
 | **Clic Derecho en Eje Y** | Ciclar rápidamente al siguiente preset de escala |
-| **Clic Derecho en la Ventana** | Abrir menú contextual rápido (**Guardar captura `.png`**, pausar, estilo, escala, tema, Mini-Desklet, procesos) |
+| **Clic Derecho en la Ventana** | Abrir menú contextual rápido (**Guardar captura `.png`**, pausar, estilo, escala, tema, Mini-Desklet, procesos; cierra el selector de escala si estaba abierto) |
 | **`S` / `F12`** | Guardar captura limpia de la ventana en `.png` (en `$XDG_PICTURES_DIR` / `~/Imágenes` / `~/Pictures`, funciona también en pausa y Mini-Desklet) |
 | **`U`** | Ciclar modos de escala del eje Y |
 | **`H`** | Mostrar u ocultar la curva de ocupación total Half-Duplex ($\text{RX} + \text{TX}$, solo estilo Clásico; Wi-Fi, túneles sobre Wi-Fi y Ethernet half-duplex) |

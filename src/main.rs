@@ -674,17 +674,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                             }
                         }
-                        // Clic Derecho (3): preset rápido en eje Y, menú contextual en el resto de la ventana
+                        // Clic Derecho (3): preset rápido en eje Y (o sobre el selector), menú contextual en el resto
                         3 => {
                             let hit_yaxis = renderer
                                 .yaxis_hitboxes
                                 .iter()
                                 .any(|r| r.contains(mx, my));
-                            if hit_yaxis || popup.is_open {
+                            let hit_popup = popup.is_open
+                                && renderer
+                                    .popup_box_hitbox
+                                    .map(|r| r.contains(mx, my))
+                                    .unwrap_or(false);
+                            if hit_yaxis || hit_popup {
                                 context_menu.is_open = false;
                                 scale_mode = scale_mode.next();
                                 needs_redraw = true;
                             } else {
+                                popup.is_open = false;
+                                popup.custom_input.clear();
                                 context_menu.is_open = true;
                                 context_menu.anchor_x = mx;
                                 context_menu.anchor_y = my;
@@ -1548,19 +1555,30 @@ fn resolve_screenshot_dir() -> PathBuf {
             return PathBuf::from(trimmed);
         }
     }
-    if let Ok(home) = env::var("HOME") {
-        let user_dirs = Path::new(&home).join(".config/user-dirs.dirs");
+    let home = env::var("HOME").ok();
+    let user_dirs_path = env::var("XDG_CONFIG_HOME")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .map(|cfg| PathBuf::from(cfg).join("user-dirs.dirs"))
+        .or_else(|| home.as_deref().map(|h| Path::new(h).join(".config/user-dirs.dirs")));
+    if let Some(user_dirs) = user_dirs_path {
         if let Ok(content) = fs::read_to_string(user_dirs) {
             for line in content.lines() {
                 let l = line.trim();
                 if let Some(rest) = l.strip_prefix("XDG_PICTURES_DIR=") {
-                    let unquoted = rest.trim_matches('"').replace("$HOME", &home);
+                    let mut unquoted = rest.trim_matches('"').to_string();
+                    if let Some(ref h) = home {
+                        unquoted = unquoted.replace("$HOME", h);
+                    }
                     if !unquoted.is_empty() && Path::new(&unquoted).is_dir() {
                         return PathBuf::from(unquoted);
                     }
                 }
             }
         }
+    }
+    if let Some(home) = home {
         for candidate in ["Imágenes", "Pictures"] {
             let p = Path::new(&home).join(candidate);
             if p.is_dir() {
@@ -1577,27 +1595,9 @@ fn resolve_screenshot_dir() -> PathBuf {
 fn local_timestamp_slug() -> String {
     #[cfg(unix)]
     {
-        #[repr(C)]
-        struct Tm {
-            tm_sec: i32,
-            tm_min: i32,
-            tm_hour: i32,
-            tm_mday: i32,
-            tm_mon: i32,
-            tm_year: i32,
-            tm_wday: i32,
-            tm_yday: i32,
-            tm_isdst: i32,
-            tm_gmtoff: std::ffi::c_long,
-            tm_zone: *const std::ffi::c_char,
-        }
-        extern "C" {
-            fn time(t: *mut std::ffi::c_long) -> std::ffi::c_long;
-            fn localtime_r(timep: *const std::ffi::c_long, result: *mut Tm) -> *mut Tm;
-        }
-        let now_sec = unsafe { time(std::ptr::null_mut()) };
-        let mut tm = std::mem::MaybeUninit::<Tm>::zeroed();
-        let ptr = unsafe { localtime_r(&now_sec, tm.as_mut_ptr()) };
+        let now_sec: libc::time_t = unsafe { libc::time(std::ptr::null_mut()) };
+        let mut tm = std::mem::MaybeUninit::<libc::tm>::zeroed();
+        let ptr = unsafe { libc::localtime_r(&now_sec, tm.as_mut_ptr()) };
         if !ptr.is_null() {
             let tm = unsafe { tm.assume_init() };
             return format!(

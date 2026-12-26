@@ -41,7 +41,7 @@ En Linux, leer `/sys/class/net/<iface>/speed` en interfaces inalámbricas falla 
 `pulse-net` busca `iw` primero en el `PATH` (con fallback a `/usr/sbin/iw` y `/sbin/iw`), ejecuta `iw dev <iface> link` en segundo plano y extrae:
 * `tx bitrate`: Refleja la negociación activa de tramas de datos (ej. `520.0 MBit/s VHT-MCS 5 80MHz short GI VHT-NSS 2` o `390.0 MBit/s VHT-MCS 4 80MHz short GI VHT-NSS 2`).
 * `rx bitrate`: Cuando la interfaz no está recibiendo ráfagas A-MPDU de alta velocidad en ese instante, `nl80211` puede reportar la tasa de la última trama recibida (incluyendo tasas básicas *legacy* de control/beacon o tasas de datos de menor MCS/NSS). Por ello, la capacidad nominal del canal compartido se toma como $\max(\text{TX}_{\text{PHY}}, \text{RX}_{\text{PHY}})$.
-* Si `iw` no está instalado, falla o no devuelve líneas de bitrate, `pulse-net` limpia la telemetría Wi-Fi anterior y usa **100 Mbps** como fallback por defecto.
+* Si `iw` no está instalado o falla, `pulse-net` limpia la telemetría Wi-Fi anterior y usa **100 Mbps** como fallback por defecto (desactivando la alerta de saturación); si `iw` responde conectado pero sin líneas de bitrate, conserva el SSID/señal reportados y descarta únicamente las velocidades PHY (volviendo al fallback de **100 Mbps**).
 
 ---
 

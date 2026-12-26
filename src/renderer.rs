@@ -1085,7 +1085,7 @@ impl PulseNetRenderer {
 
         // Grilla vertical de tiempo real (ventana fija de 300 s alineada al borde derecho)
         const WINDOW_SECS: f32 = (HISTORY_LEN - 1) as f32;
-        let latest_ts = iface.history.back().and_then(|s| s.timestamp);
+        let latest_ts = iface.window_ref_ts();
         for mins_ago in 0..=5usize {
             let age_s = (mins_ago * 60) as f32;
             let px = plot_right - (age_s / WINDOW_SECS) * plot_w;
@@ -1604,7 +1604,7 @@ impl PulseNetRenderer {
 
         const WINDOW_SECS: f32 = (HISTORY_LEN - 1) as f32;
         const MAX_SAMPLE_GAP_SECS: f64 = 3.0;
-        if let Some(ref_ts) = iface.history.back().and_then(|s| s.timestamp) {
+        if let Some(ref_ts) = iface.window_ref_ts() {
             let mut rx_segs: Vec<Vec<(f32, f32)>> = Vec::new();
             let mut tx_segs: Vec<Vec<(f32, f32)>> = Vec::new();
             let mut prev_ts: Option<crate::collector::BootInstant> = None;
