@@ -1974,12 +1974,14 @@ mod tests {
     #[test]
     fn test_iw_late_response_does_not_overwrite_newer_sample() {
         let mut collector = NetworkCollector::new();
+        collector.interfaces.clear();
         let t1 = BootInstant::now();
         let t2 = t1 + Duration::from_secs(2);
 
         let mut wifi = InterfaceData::new("wlp3s0".to_string(), 0, 0, 0, 0);
         wifi.instance_id = 7;
         wifi.is_wifi = true;
+        wifi.duplex = DuplexMode::HalfDuplexWifi;
         wifi.is_up = true;
         wifi.speed_known = true;
         wifi.negotiated_bps = 520_000_000.0;

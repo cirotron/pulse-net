@@ -7,7 +7,6 @@ description = "Monitor de interfaces de red ultraliviano de la Suite Pulse con e
 authors = ["Ciro"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/cirotron/pulse-net"
-homepage = "https://github.com/cirotron/pulse-net"
 keywords = ["network", "monitor", "x11", "traffic", "mrtg"]
 categories = ["command-line-utilities", "network-programming"]
 
