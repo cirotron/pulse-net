@@ -20,7 +20,7 @@ name = "pnet"
 path = "src/bin/pnet.rs"
 
 [dependencies]
-tiny-skia = { version = "0.11.4", default-features = false, features = ["std", "simd"] }
+tiny-skia = { version = "0.11.4", default-features = false, features = ["std", "simd", "png-format"] }
 ab_glyph = "0.2.32"
 x11rb = { version = "0.13.2", features = ["xkb"] }
 

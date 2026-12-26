@@ -120,6 +120,24 @@ impl ScalePopupState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextAction {
+    SaveScreenshot,
+    ToggleFreeze,
+    ToggleStyle,
+    ToggleScaleType,
+    ToggleTheme,
+    ToggleMiniDesklet,
+    ToggleProcesses,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ContextMenuState {
+    pub is_open: bool,
+    pub anchor_x: f32,
+    pub anchor_y: f32,
+}
+
 struct Palette {
     window_bg: Color,
     card_bg: Color,
@@ -234,6 +252,8 @@ pub struct PulseNetRenderer {
     pub card_hitboxes: Vec<(HitRect, String)>,
     pub popup_item_hitboxes: Vec<(HitRect, ScaleMode)>,
     pub popup_box_hitbox: Option<HitRect>,
+    pub context_item_hitboxes: Vec<(HitRect, ContextAction)>,
+    pub context_box_hitbox: Option<HitRect>,
 }
 
 impl PulseNetRenderer {
@@ -250,6 +270,8 @@ impl PulseNetRenderer {
             card_hitboxes: Vec::new(),
             popup_item_hitboxes: Vec::new(),
             popup_box_hitbox: None,
+            context_item_hitboxes: Vec::new(),
+            context_box_hitbox: None,
         }
     }
 
@@ -331,6 +353,8 @@ impl PulseNetRenderer {
         self.card_hitboxes.clear();
         self.popup_item_hitboxes.clear();
         self.popup_box_hitbox = None;
+        self.context_item_hitboxes.clear();
+        self.context_box_hitbox = None;
 
         let pal = Palette::for_theme(theme);
         self.pixmap.fill(pal.window_bg);
@@ -598,6 +622,143 @@ impl PulseNetRenderer {
             self.render_scale_popup(popup, scale_mode, scale_type, &pal, w, h);
         }
 
+        self.sync_bgra_buffer();
+    }
+
+    /// Dibuja el menú contextual de clic derecho sobre el cuadro ya renderizado y sincroniza el buffer X11.
+    pub fn draw_context_menu(
+        &mut self,
+        menu: &ContextMenuState,
+        theme: ThemeMode,
+        is_frozen: bool,
+        is_mini_desklet: bool,
+        is_minimal: bool,
+    ) {
+        self.context_item_hitboxes.clear();
+        self.context_box_hitbox = None;
+        if !menu.is_open {
+            return;
+        }
+
+        let pal = Palette::for_theme(theme);
+        let w = self.pixmap.width() as f32;
+        let h = self.pixmap.height() as f32;
+
+        let mut items: Vec<(&str, ContextAction)> = Vec::new();
+        items.push(("Guardar captura (.png)    [S]", ContextAction::SaveScreenshot));
+        items.push((
+            if is_frozen {
+                "Reanudar gráfico        [Esp]"
+            } else {
+                "Pausar gráfico          [Esp]"
+            },
+            ContextAction::ToggleFreeze,
+        ));
+        if !is_mini_desklet {
+            items.push(("Estilo Clásico / Opuesto  [O]", ContextAction::ToggleStyle));
+            items.push(("Escala Lineal / Log       [L]", ContextAction::ToggleScaleType));
+            items.push(("Tema Oscuro / Claro       [T]", ContextAction::ToggleTheme));
+            items.push(("Modo Mini-Desklet         [M]", ContextAction::ToggleMiniDesklet));
+            if !is_minimal {
+                items.push(("Cajón de procesos         [P]", ContextAction::ToggleProcesses));
+            }
+        } else {
+            items.push(("Salir de Mini-Desklet     [M]", ContextAction::ToggleMiniDesklet));
+        }
+
+        let menu_w = (224.0_f32).min((w - 8.0).max(110.0));
+        let item_h = if is_mini_desklet { 22.0 } else { 21.0 };
+        let pad_y = 6.0;
+        let menu_h = (pad_y * 2.0 + (items.len() as f32) * item_h).min((h - 6.0).max(40.0));
+
+        let max_x = (w - menu_w - 4.0).max(4.0);
+        let max_y = (h - menu_h - 4.0).max(4.0);
+        let mx = menu.anchor_x.clamp(4.0, max_x);
+        let my = menu.anchor_y.clamp(4.0, max_y);
+
+        self.context_box_hitbox = Some(HitRect {
+            x: mx,
+            y: my,
+            w: menu_w,
+            h: menu_h,
+        });
+
+        self.fill_rect(mx + 3.0, my + 3.0, menu_w, menu_h, Color::from_rgba8(0, 0, 0, 95));
+        self.fill_rect(mx, my, menu_w, menu_h, pal.popup_bg);
+        self.stroke_rect(mx, my, menu_w, menu_h, pal.popup_border, 1.4);
+
+        let max_chars = ((menu_w - 14.0) / 6.6).floor().max(12.0) as usize;
+        let mut cy = my + pad_y;
+        for (idx, (label, action)) in items.into_iter().enumerate() {
+            if cy + item_h > my + menu_h - 2.0 {
+                break;
+            }
+            let rect = HitRect {
+                x: mx + 4.0,
+                y: cy,
+                w: menu_w - 8.0,
+                h: item_h - 1.0,
+            };
+            if idx == 0 {
+                self.fill_rect(rect.x, rect.y, rect.w, rect.h, pal.popup_active_bg);
+            }
+            let txt_col = if idx == 0 {
+                pal.text_accent
+            } else {
+                pal.text_primary
+            };
+            self.draw_text(
+                &truncate_str(label, max_chars),
+                rect.x + 5.0,
+                rect.y + 4.0,
+                11.0,
+                txt_col,
+            );
+            self.context_item_hitboxes.push((rect, action));
+            cy += item_h;
+        }
+
+        self.sync_bgra_buffer();
+    }
+
+    /// Dibuja un aviso breve (toast) en la esquina inferior derecha sin contaminar capturas PNG.
+    pub fn draw_toast(&mut self, message: &str, is_error: bool, theme: ThemeMode) {
+        let pal = Palette::for_theme(theme);
+        let w = self.pixmap.width() as f32;
+        let h = self.pixmap.height() as f32;
+        if w < 80.0 || h < 40.0 {
+            return;
+        }
+        let max_w = (w - 16.0).max(60.0);
+        let max_chars = ((max_w - 16.0) / 6.4).floor().max(10.0) as usize;
+        let text = truncate_str(message, max_chars);
+        let text_w = self.measure_text(&text, 11.0);
+        let box_w = (text_w + 18.0).min(max_w);
+        let box_h = 24.0;
+        let bx = (w - box_w - 8.0).max(4.0);
+        let by = (h - box_h - 8.0).max(4.0);
+
+        self.fill_rect(bx + 2.0, by + 2.0, box_w, box_h, Color::from_rgba8(0, 0, 0, 90));
+        self.fill_rect(bx, by, box_w, box_h, pal.popup_bg);
+        self.stroke_rect(
+            bx,
+            by,
+            box_w,
+            box_h,
+            if is_error {
+                pal.card_alert_border
+            } else {
+                pal.rx_stroke
+            },
+            1.4,
+        );
+        self.draw_text(
+            &text,
+            bx + 9.0,
+            by + 6.0,
+            11.0,
+            if is_error { pal.text_alert } else { pal.rx_text },
+        );
         self.sync_bgra_buffer();
     }
 
@@ -2323,5 +2484,87 @@ mod tests {
             &r_scrolled.x11_bgra_buf[..header_bytes],
             "Mini-Desklet con scroll_offset=1 debe mostrar la segunda interfaz"
         );
+    }
+
+    #[test]
+    fn test_context_menu_and_toast_render_cleanly() {
+        let iface = make_dummy_iface("wlp3s0");
+        let refs = vec![&iface];
+        let popup = ScalePopupState::new();
+
+        // 1. Modo normal (880x464): el menú contextual registra 7 acciones con SaveScreenshot primera
+        let mut r = MrtgRenderer::new(880, 464);
+        let mut scroll = 0usize;
+        r.render(
+            &refs,
+            ScaleMode::UnscaledPhy100,
+            ScaleType::Linear,
+            ThemeMode::DarkMrtg,
+            GraphStyle::ClassicMrtg,
+            true,
+            "Interfaces activas",
+            &popup,
+            FreezeState::default(),
+            &[],
+            ProcessQueryStatus::Ready,
+            true,
+            false,
+            false,
+            false,
+            &mut scroll,
+        );
+        let before_overlay = r.x11_bgra_buf.clone();
+        let ctx_menu = ContextMenuState {
+            is_open: true,
+            anchor_x: 820.0,
+            anchor_y: 420.0,
+        };
+        r.draw_context_menu(
+            &ctx_menu,
+            ThemeMode::DarkMrtg,
+            false,
+            false,
+            false,
+        );
+        assert!(r.context_box_hitbox.is_some());
+        assert_eq!(r.context_item_hitboxes.len(), 7);
+        assert_eq!(r.context_item_hitboxes[0].1, ContextAction::SaveScreenshot);
+        let box_rect = r.context_box_hitbox.unwrap();
+        assert!(box_rect.x >= 0.0 && box_rect.x + box_rect.w <= 880.0);
+        assert!(box_rect.y >= 0.0 && box_rect.y + box_rect.h <= 464.0);
+        assert_ne!(before_overlay, r.x11_bgra_buf, "El menú contextual debe dibujar sobre el frame");
+
+        // 2. Mini-Desklet (270x125): menú contextual compacto y toast sin pánico ni desborde
+        let mut r_mini = MrtgRenderer::new(MINI_DESKLET_WIDTH, MINI_DESKLET_HEIGHT);
+        r_mini.render(
+            &refs,
+            ScaleMode::UnscaledPhy100,
+            ScaleType::Linear,
+            ThemeMode::ClassicLightMrtg,
+            GraphStyle::OpposingWmnet,
+            true,
+            "Interfaces activas",
+            &popup,
+            FreezeState::default(),
+            &[],
+            ProcessQueryStatus::Ready,
+            true,
+            false,
+            true,
+            false,
+            &mut scroll,
+        );
+        let mini_clean = r_mini.x11_bgra_buf.clone();
+        r_mini.draw_toast("Captura: pulse-net_2026-12-25.png", false, ThemeMode::ClassicLightMrtg);
+        r_mini.draw_context_menu(
+            &ContextMenuState { is_open: true, anchor_x: 200.0, anchor_y: 100.0 },
+            ThemeMode::ClassicLightMrtg,
+            true,
+            true,
+            false,
+        );
+        assert!(r_mini.context_box_hitbox.is_some());
+        assert_eq!(r_mini.context_item_hitboxes[0].1, ContextAction::SaveScreenshot);
+        assert_ne!(mini_clean, r_mini.x11_bgra_buf, "El toast/menú en Mini-Desklet debe dibujarse sobre el frame");
     }
 }

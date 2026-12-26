@@ -4,6 +4,8 @@ mod renderer;
 
 use std::collections::BTreeMap;
 use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -22,8 +24,9 @@ use crate::collector::{
     ProcessNetInfo, ProcessQueryStatus, ScaleMode, ScaleType, MAX_ISP_MBPS,
 };
 use crate::renderer::{
-    ideal_window_height, max_visible_cards_for_height, FreezeState, GraphStyle, MrtgRenderer,
-    ScalePopupState, ThemeMode, MINI_DESKLET_HEIGHT, MINI_DESKLET_WIDTH,
+    ideal_window_height, max_visible_cards_for_height, ContextAction, ContextMenuState,
+    FreezeState, GraphStyle, MrtgRenderer, ScalePopupState, ThemeMode, MINI_DESKLET_HEIGHT,
+    MINI_DESKLET_WIDTH,
 };
 
 #[derive(Debug, Clone)]
@@ -60,6 +63,7 @@ INTERACCIÓN CON EL MOUSE:
     Doble Clic en un Gráfico  Mostrar únicamente ese gráfico (achicando la ventana) o volver a mostrar todos
     Clic Izquierdo en Eje Y   Abrir selector de escala (Vínculo PHY, 65%, ISP 50..1000 Mbps o manual)
     Clic Derecho en Eje Y     Pasar rápidamente al siguiente preset de escala
+    Clic Derecho en Ventana   Abrir menú contextual (Guardar captura .png y accesos rápidos)
     Rueda del Mouse en Eje Y  Subir / bajar entre las escalas predefinidas
     Rueda fuera del Eje Y     Desplazar verticalmente las tarjetas cuando superan la pantalla
     Hover en Modo Pausa       Cursor de mira (Crosshair) con tooltip de tiempo relativo (modo completo)
@@ -75,9 +79,10 @@ ATAJOS DE TECLADO EN LA VENTANA:
     T                  Alternar tema: Oscuro Moderno <-> Claro Clásico
     A                  Mostrar todas las interfaces activas apiladas
     I                  Incluir / ocultar interfaces desconectadas (DOWN)
+    S / F12            Guardar captura de la ventana en PNG (~/Imágenes o ~/Pictures)
     ↑ / ↓ / RePág/AvPág Desplazar verticalmente las tarjetas cuando hay más que el alto de pantalla
     1, 2, 3, 4         Ver únicamente la interfaz #1, #2, #3 o #4
-    Q / Esc            Salir (o cerrar el menú de escala si está abierto)"
+    Q / Esc            Salir (o cerrar menú abierto)"
     );
 }
 
@@ -341,6 +346,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut renderer = MrtgRenderer::new(init_w as u32, init_h as u32);
     let mut popup = ScalePopupState::new();
+    let mut context_menu = ContextMenuState::default();
+    let mut toast: Option<(String, bool, BootInstant)> = None;
+    let mut pending_screenshot = false;
     let mut freeze_state = FreezeState::default();
     let mut frozen_snapshot: Option<BTreeMap<String, InterfaceData>> = None;
     let mut frozen_processes: Option<(Vec<ProcessNetInfo>, ProcessQueryStatus, bool)> = None;
@@ -424,7 +432,163 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     match ev.detail {
                         // Clic Izquierdo (1)
                         1 => {
-                            if popup.is_open {
+                            if context_menu.is_open {
+                                let mut clicked_action = None;
+                                for &(rect, action) in &renderer.context_item_hitboxes {
+                                    if rect.contains(mx, my) {
+                                        clicked_action = Some(action);
+                                        break;
+                                    }
+                                }
+                                context_menu.is_open = false;
+                                needs_redraw = true;
+                                last_click_time = None;
+                                if let Some(action) = clicked_action {
+                                    match action {
+                                        ContextAction::SaveScreenshot => {
+                                            popup.is_open = false;
+                                            popup.custom_input.clear();
+                                            pending_screenshot = true;
+                                        }
+                                        ContextAction::ToggleFreeze => {
+                                            freeze_state.is_frozen = !freeze_state.is_frozen;
+                                            freeze_state.procs_post_pause = false;
+                                            if freeze_state.is_frozen {
+                                                frozen_snapshot = Some(collector.interfaces.clone());
+                                                if collector.show_top_processes && !is_mini_desklet {
+                                                    frozen_processes = Some((
+                                                        collector.top_processes.clone(),
+                                                        collector.process_status,
+                                                        collector.ip_map_available,
+                                                    ));
+                                                    refresh_frozen_procs_once =
+                                                        collector.process_status == ProcessQueryStatus::Loading;
+                                                } else {
+                                                    frozen_processes = None;
+                                                    refresh_frozen_procs_once = false;
+                                                }
+                                            } else {
+                                                frozen_snapshot = None;
+                                                frozen_processes = None;
+                                                refresh_frozen_procs_once = false;
+                                                freeze_state.hover_pos = None;
+                                            }
+                                        }
+                                        ContextAction::ToggleStyle => {
+                                            graph_style = graph_style.toggle();
+                                        }
+                                        ContextAction::ToggleScaleType => {
+                                            scale_type = scale_type.toggle();
+                                        }
+                                        ContextAction::ToggleTheme => {
+                                            theme_mode = theme_mode.toggle();
+                                        }
+                                        ContextAction::ToggleMiniDesklet => {
+                                            is_mini_desklet = !is_mini_desklet;
+                                            if is_mini_desklet {
+                                                popup.is_open = false;
+                                                popup.custom_input.clear();
+                                                saved_normal_size = (cur_w, cur_h);
+                                                cur_w = MINI_DESKLET_WIDTH;
+                                                cur_h = MINI_DESKLET_HEIGHT;
+                                                set_window_min_size(
+                                                    &conn,
+                                                    win_id,
+                                                    MINI_DESKLET_WIDTH,
+                                                    MINI_DESKLET_HEIGHT,
+                                                )?;
+                                                renderer.resize(cur_w, cur_h);
+                                                conn.configure_window(
+                                                    win_id,
+                                                    &ConfigureWindowAux::new().width(cur_w).height(cur_h),
+                                                )?;
+                                                set_window_always_on_top(
+                                                    &conn,
+                                                    screen.root,
+                                                    win_id,
+                                                    net_wm_state,
+                                                    net_wm_state_above,
+                                                    true,
+                                                )?;
+                                            } else {
+                                                cur_w = saved_normal_size.0.max(NORMAL_MIN_WIDTH);
+                                                cur_h = saved_normal_size.1.min(max_win_h);
+                                                set_window_min_size(
+                                                    &conn,
+                                                    win_id,
+                                                    NORMAL_MIN_WIDTH,
+                                                    ideal_window_height(1, collector.show_top_processes)
+                                                        .min(max_win_h),
+                                                )?;
+                                                renderer.resize(cur_w, cur_h);
+                                                conn.configure_window(
+                                                    win_id,
+                                                    &ConfigureWindowAux::new().width(cur_w).height(cur_h),
+                                                )?;
+                                                set_window_always_on_top(
+                                                    &conn,
+                                                    screen.root,
+                                                    win_id,
+                                                    net_wm_state,
+                                                    net_wm_state_above,
+                                                    false,
+                                                )?;
+                                                if !is_minimal_mode && collector.show_top_processes {
+                                                    if !freeze_state.is_frozen {
+                                                        collector.reopen_top_processes();
+                                                    } else if frozen_processes.is_none()
+                                                        || freeze_state.procs_post_pause
+                                                    {
+                                                        frozen_processes = Some((
+                                                            Vec::new(),
+                                                            ProcessQueryStatus::Loading,
+                                                            true,
+                                                        ));
+                                                        refresh_frozen_procs_once = true;
+                                                        freeze_state.procs_post_pause = true;
+                                                        collector.reopen_top_processes();
+                                                    }
+                                                }
+                                            }
+                                            conn.flush()?;
+                                        }
+                                        ContextAction::ToggleProcesses => {
+                                            if !is_minimal_mode {
+                                                collector.show_top_processes =
+                                                    !collector.show_top_processes;
+                                                if !is_mini_desklet {
+                                                    set_window_min_size(
+                                                        &conn,
+                                                        win_id,
+                                                        NORMAL_MIN_WIDTH,
+                                                        ideal_window_height(
+                                                            1,
+                                                            collector.show_top_processes,
+                                                        )
+                                                        .min(max_win_h),
+                                                    )?;
+                                                }
+                                                if collector.show_top_processes && !is_mini_desklet {
+                                                    if !freeze_state.is_frozen {
+                                                        collector.reopen_top_processes();
+                                                    } else if frozen_processes.is_none()
+                                                        || freeze_state.procs_post_pause
+                                                    {
+                                                        frozen_processes = Some((
+                                                            Vec::new(),
+                                                            ProcessQueryStatus::Loading,
+                                                            true,
+                                                        ));
+                                                        refresh_frozen_procs_once = true;
+                                                        freeze_state.procs_post_pause = true;
+                                                        collector.reopen_top_processes();
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else if popup.is_open {
                                 let mut clicked_preset = None;
                                 for &(rect, mode) in &renderer.popup_item_hitboxes {
                                     if rect.contains(mx, my) {
@@ -496,14 +660,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                             }
                         }
-                        // Clic Derecho (3)
+                        // Clic Derecho (3): preset rápido en eje Y, menú contextual en el resto de la ventana
                         3 => {
                             let hit_yaxis = renderer
                                 .yaxis_hitboxes
                                 .iter()
                                 .any(|r| r.contains(mx, my));
                             if hit_yaxis || popup.is_open {
+                                context_menu.is_open = false;
                                 scale_mode = scale_mode.next();
+                                needs_redraw = true;
+                            } else {
+                                context_menu.is_open = true;
+                                context_menu.anchor_x = mx;
+                                context_menu.anchor_y = my;
                                 needs_redraw = true;
                             }
                         }
@@ -545,6 +715,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         continue;
                     }
                     let sym = keymap.keysym(ev.detail, key_state);
+
+                    if context_menu.is_open && matches!(sym, XK_ESCAPE | XK_LOWER_Q | XK_UPPER_Q) {
+                        context_menu.is_open = false;
+                        needs_redraw = true;
+                        continue;
+                    }
 
                     if popup.is_open {
                         if let Some(digit) = keymap.digit_or_dot(ev.detail, key_state) {
@@ -744,6 +920,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             scroll_offset = 0;
                             needs_redraw = true;
                         }
+                        // S / F12: Guardar captura PNG limpia de la ventana
+                        XK_LOWER_S | XK_UPPER_S | XK_F12 => {
+                            context_menu.is_open = false;
+                            pending_screenshot = true;
+                            needs_redraw = true;
+                        }
                         // I: alternar inactivas
                         XK_LOWER_I | XK_UPPER_I => {
                             show_inactive = !show_inactive;
@@ -814,6 +996,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         let now = BootInstant::now();
+        if let Some((_, _, until)) = &toast {
+            if now >= *until {
+                toast = None;
+                needs_redraw = true;
+            }
+        }
         if now.duration_since(last_tick) >= Duration::from_secs(1) {
             collector.sample(drawer_visible);
             last_tick += Duration::from_secs(1);
@@ -898,6 +1086,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &mut scroll_offset,
             );
 
+            if pending_screenshot {
+                pending_screenshot = false;
+                match save_screenshot_png(&renderer.pixmap) {
+                    Ok(path) => {
+                        let fname = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("captura.png");
+                        println!("Captura guardada: {}", path.display());
+                        toast = Some((
+                            format!("✓ Captura: {}", fname),
+                            false,
+                            BootInstant::now() + Duration::from_millis(2500),
+                        ));
+                    }
+                    Err(e) => {
+                        eprintln!("Error al guardar captura PNG: {}", e);
+                        toast = Some((
+                            format!("Error al guardar PNG: {}", e),
+                            true,
+                            BootInstant::now() + Duration::from_millis(3000),
+                        ));
+                    }
+                }
+            }
+
+            if let Some((ref msg, is_err, _)) = toast {
+                renderer.draw_toast(msg, is_err, theme_mode);
+            }
+            if context_menu.is_open {
+                renderer.draw_context_menu(
+                    &context_menu,
+                    theme_mode,
+                    freeze_state.is_frozen,
+                    is_mini_desklet,
+                    is_minimal_mode,
+                );
+            }
+
             present_buffer_chunked(
                 &conn,
                 win_id,
@@ -930,6 +1157,7 @@ const XK_UPPER_M: u32 = 0x004d;
 const XK_UPPER_O: u32 = 0x004f;
 const XK_UPPER_P: u32 = 0x0050;
 const XK_UPPER_Q: u32 = 0x0051;
+const XK_UPPER_S: u32 = 0x0053;
 const XK_UPPER_T: u32 = 0x0054;
 const XK_UPPER_U: u32 = 0x0055;
 const XK_LOWER_A: u32 = 0x0061;
@@ -941,8 +1169,10 @@ const XK_LOWER_M: u32 = 0x006d;
 const XK_LOWER_O: u32 = 0x006f;
 const XK_LOWER_P: u32 = 0x0070;
 const XK_LOWER_Q: u32 = 0x0071;
+const XK_LOWER_S: u32 = 0x0073;
 const XK_LOWER_T: u32 = 0x0074;
 const XK_LOWER_U: u32 = 0x0075;
+const XK_F12: u32 = 0xffc9;
 const XK_BACKSPACE: u32 = 0xff08;
 const XK_RETURN: u32 = 0xff0d;
 const XK_ESCAPE: u32 = 0xff1b;
@@ -1174,6 +1404,105 @@ fn set_window_min_size<C: Connection>(
     Ok(())
 }
 
+fn save_screenshot_png(pixmap: &tiny_skia::Pixmap) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let dir = resolve_screenshot_dir();
+    let slug = local_timestamp_slug();
+    let path = unique_screenshot_path(&dir, &slug);
+    pixmap.save_png(&path)?;
+    Ok(path)
+}
+
+fn resolve_screenshot_dir() -> PathBuf {
+    if let Ok(xdg) = env::var("XDG_PICTURES_DIR") {
+        let trimmed = xdg.trim();
+        if !trimmed.is_empty() && Path::new(trimmed).is_dir() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    if let Ok(home) = env::var("HOME") {
+        let user_dirs = Path::new(&home).join(".config/user-dirs.dirs");
+        if let Ok(content) = fs::read_to_string(user_dirs) {
+            for line in content.lines() {
+                let l = line.trim();
+                if let Some(rest) = l.strip_prefix("XDG_PICTURES_DIR=") {
+                    let unquoted = rest.trim_matches('"').replace("$HOME", &home);
+                    if !unquoted.is_empty() && Path::new(&unquoted).is_dir() {
+                        return PathBuf::from(unquoted);
+                    }
+                }
+            }
+        }
+        for candidate in ["Imágenes", "Pictures"] {
+            let p = Path::new(&home).join(candidate);
+            if p.is_dir() {
+                return p;
+            }
+        }
+        if Path::new(&home).is_dir() {
+            return PathBuf::from(home);
+        }
+    }
+    PathBuf::from(".")
+}
+
+fn unique_screenshot_path(dir: &Path, slug: &str) -> PathBuf {
+    let base = dir.join(format!("pulse-net_{}.png", slug));
+    if !base.exists() {
+        return base;
+    }
+    for n in 1..1000u32 {
+        let candidate = dir.join(format!("pulse-net_{}_{}.png", slug, n));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    base
+}
+
+fn local_timestamp_slug() -> String {
+    #[cfg(unix)]
+    {
+        #[repr(C)]
+        struct Tm {
+            tm_sec: i32,
+            tm_min: i32,
+            tm_hour: i32,
+            tm_mday: i32,
+            tm_mon: i32,
+            tm_year: i32,
+            tm_wday: i32,
+            tm_yday: i32,
+            tm_isdst: i32,
+            tm_gmtoff: std::ffi::c_long,
+            tm_zone: *const std::ffi::c_char,
+        }
+        extern "C" {
+            fn time(t: *mut std::ffi::c_long) -> std::ffi::c_long;
+            fn localtime_r(timep: *const std::ffi::c_long, result: *mut Tm) -> *mut Tm;
+        }
+        let now_sec = unsafe { time(std::ptr::null_mut()) };
+        let mut tm = std::mem::MaybeUninit::<Tm>::zeroed();
+        let ptr = unsafe { localtime_r(&now_sec, tm.as_mut_ptr()) };
+        if !ptr.is_null() {
+            let tm = unsafe { tm.assume_init() };
+            return format!(
+                "{:04}-{:02}-{:02}_{:02}-{:02}-{:02}",
+                tm.tm_year + 1900,
+                tm.tm_mon + 1,
+                tm.tm_mday,
+                tm.tm_hour,
+                tm.tm_min,
+                tm.tm_sec
+            );
+        }
+    }
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("{}", secs)
+}
+
 fn is_delete_message(ev: &ClientMessageEvent, wm_protocols: u32, wm_delete_window: u32) -> bool {
     ev.type_ == wm_protocols && ev.format == 32 && ev.data.as_data32()[0] == wm_delete_window
 }
@@ -1293,5 +1622,36 @@ mod tests {
         assert_eq!(keymap.keysym(14, group1_state), XK_LOWER_A, "Grupo 1 (FR) debe leer 'a'");
         assert_eq!(keymap.keysym(14, group2_state), XK_LOWER_P, "Grupo 2 (3.er layout) no debe leer AltGr");
         assert_eq!(keymap.keysym(14, group3_state), XK_LOWER_M, "Grupo 3 (4.to layout) debe leer 'm'");
+    }
+
+    #[test]
+    fn test_unique_screenshot_path_and_timestamp_slug() {
+        let slug = local_timestamp_slug();
+        assert_eq!(slug.len(), 19, "Formato esperado YYYY-MM-DD_HH-MM-SS: {}", slug);
+        assert_eq!(&slug[4..5], "-");
+        assert_eq!(&slug[7..8], "-");
+        assert_eq!(&slug[10..11], "_");
+        assert_eq!(&slug[13..14], "-");
+        assert_eq!(&slug[16..17], "-");
+
+        let tmp = std::env::temp_dir().join(format!(
+            "pulse_net_shot_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let p0 = unique_screenshot_path(&tmp, "2026-12-25_22-00-00");
+        assert_eq!(p0.file_name().unwrap(), "pulse-net_2026-12-25_22-00-00.png");
+        std::fs::write(&p0, b"png0").unwrap();
+
+        let p1 = unique_screenshot_path(&tmp, "2026-12-25_22-00-00");
+        assert_eq!(p1.file_name().unwrap(), "pulse-net_2026-12-25_22-00-00_1.png");
+        std::fs::write(&p1, b"png1").unwrap();
+
+        let p2 = unique_screenshot_path(&tmp, "2026-12-25_22-00-00");
+        assert_eq!(p2.file_name().unwrap(), "pulse-net_2026-12-25_22-00-00_2.png");
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

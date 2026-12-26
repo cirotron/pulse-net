@@ -4,6 +4,17 @@ Registro cronológico completo de todas las funcionalidades, migraciones, audito
 
 ---
 
+## [Sin publicar]
+
+### Agregado
+- **Capturas de ventana en `.png` (`S` / `F12`) y menú contextual con clic derecho:**
+  - Habilitado el codificador PNG nativo de `tiny-skia` (`png-format`) para guardar capturas directamente desde el framebuffer sin subprocesos externos ni dependencias del sistema.
+  - Atajos **`S`** y **`F12`** (activos en modo normal, Mini-Desklet y pausa) y **clic derecho** en cualquier punto de la ventana fuera del eje Y para abrir un menú contextual con **Guardar captura (.png) [S]** y accesos rápidos (`Pausar/Reanudar`, `Estilo`, `Escala`, `Tema`, `Mini-Desklet` y `Cajón de procesos`).
+  - Las capturas se guardan limpias (antes de dibujar overlays de menú o toast) en `$XDG_PICTURES_DIR` (`~/.config/user-dirs.dirs` → `~/Imágenes` → `~/Pictures` → `$HOME` → `.`) como `pulse-net_YYYY-MM-DD_HH-MM-SS.png` (con sufijo `_1`, `_2`, ... ante colisiones), muestran un aviso temporal en la ventana durante `2,5 s` e imprimen la ruta en `stdout`.
+  - Agregados tests unitarios para `draw_context_menu` / `draw_toast` (normal y Mini-Desklet) y para `local_timestamp_slug` / `unique_screenshot_path`.
+
+---
+
 ## [0.1.0] — 2026-12-25
 
 ### Agregado

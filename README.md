@@ -71,6 +71,9 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
 10. **Cajón de Procesos y Conexiones Activas (Windows Resource Monitor `resmon` — Tecla `P`):**
     - Panel inferior desplegable que consulta sockets activos en segundo plano (`ss -tupn`, mapeados por interfaz vía `ip`), ordenándolos por `ESTAB` y cola activa (`Recv-Q + Send-Q`) y filtrándolos por interfaz cuando hay una sola tarjeta visible.
 
+11. **Capturas PNG Nativas y Menú Contextual (Tecla `S` / `F12` o Clic Derecho):**
+    - Guarda una captura limpia de la ventana en formato `.png` directamente desde el framebuffer en memoria (`tiny-skia`, sin subprocesos externos) en `$XDG_PICTURES_DIR` (o `~/Imágenes` / `~/Pictures` / `$HOME`), con nombre `pulse-net_YYYY-MM-DD_HH-MM-SS.png`, aviso temporal en ventana y ruta impresa por `stdout`. El menú contextual con clic derecho ofrece acceso rápido a la captura y a los modos principales.
+
 ---
 
 ## Atajos de Teclado y Controles de Mouse
@@ -86,6 +89,8 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
 | **Clic Izquierdo en Eje Y** | Abrir el selector interactivo de escala del 100% (admite escritura manual de $0.1$ a $10\,000\,000$ Mbps + `Enter`) |
 | **Rueda del Mouse en Eje Y** | Subir / bajar instantáneamente entre escalas predefinidas |
 | **Clic Derecho en Eje Y** | Ciclar rápidamente al siguiente preset de escala |
+| **Clic Derecho en la Ventana** | Abrir menú contextual rápido (**Guardar captura `.png`**, pausar, estilo, escala, tema, Mini-Desklet, procesos) |
+| **`S` / `F12`** | Guardar captura limpia de la ventana en `.png` (en `$XDG_PICTURES_DIR` / `~/Imágenes` / `~/Pictures`, funciona también en pausa y Mini-Desklet) |
 | **`U`** | Ciclar modos de escala del eje Y |
 | **`H`** | Mostrar u ocultar la curva de ocupación total Half-Duplex ($\text{RX} + \text{TX}$, solo estilo Clásico; Wi-Fi, túneles sobre Wi-Fi y Ethernet half-duplex) |
 | **`T`** | Alternar tema: **Oscuro Moderno** $\leftrightarrow$ **Clásico Claro** |
@@ -93,7 +98,7 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
 | **`I`** | Incluir u ocultar interfaces desconectadas (`DOWN`) |
 | **`1` / `2` / `3` / `4`** | Ver únicamente la interfaz `#1` (ej. `wlp3s0`), `#2`, `#3` o `#4` |
 | **Rueda / `↑` `↓` / `RePág` `AvPág`** | Desplazar verticalmente las tarjetas cuando hay más interfaces que el alto de pantalla |
-| **`Q` / `Esc`** | Cerrar el menú de escala si está abierto, o salir de la aplicación |
+| **`Q` / `Esc`** | Cerrar el menú de escala o menú contextual si están abiertos, o salir de la aplicación |
 
 ---
 
