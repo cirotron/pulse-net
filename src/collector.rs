@@ -874,12 +874,31 @@ impl NetworkCollector {
             self.interfaces.retain(|name, _| seen.contains(name));
             removed_any = self.interfaces.len() < prev_len;
         } else {
-            // Fallo leyendo /proc/net/dev: marcar lectura inválida y apagar LEDs y alertas obsoletas
+            // Fallo leyendo /proc/net/dev: marcar lectura inválida, apagar LEDs/alertas y decaer Peak Hold
             for iface in self.interfaces.values_mut() {
+                let peak_dt = iface
+                    .window_now
+                    .map(|prev| now.saturating_duration_since(prev).as_secs_f64())
+                    .unwrap_or(1.0)
+                    .max(0.05);
                 iface.last_sample_valid = false;
                 iface.rx_packets_delta = 0;
                 iface.tx_packets_delta = 0;
                 iface.is_saturated = false;
+                update_peak_hold(
+                    &mut iface.rx_peak_hold_bps,
+                    &mut iface.rx_peak_hold_until,
+                    0.0,
+                    now,
+                    peak_dt,
+                );
+                update_peak_hold(
+                    &mut iface.tx_peak_hold_bps,
+                    &mut iface.tx_peak_hold_until,
+                    0.0,
+                    now,
+                    peak_dt,
+                );
             }
         }
         // Avanzar el reloj de referencia de la ventana de 300 s incluso si /proc/net/dev falló
@@ -1463,49 +1482,63 @@ pub(crate) fn resolve_ancestors_from_parents(
         known_by_name: &BTreeMap<String, (f64, DuplexMode)>,
         duplex_by_name: &BTreeMap<String, DuplexMode>,
     ) -> Option<DuplexMode> {
-        let mut visited: BTreeSet<String> = BTreeSet::new();
-        let mut frontier: Vec<String> = Vec::new();
-        visited.insert(root.to_string());
-        if include_root {
-            frontier.push(root.to_string());
-        } else if let Some(parents) = parent_map.get(root) {
-            for p in parents {
-                if visited.insert(p.clone()) {
-                    frontier.push(p.clone());
-                }
+        fn recurse(
+            node: &str,
+            include_node: bool,
+            depth: usize,
+            path_visited: &mut BTreeSet<String>,
+            parent_map: &BTreeMap<String, Vec<String>>,
+            known_by_name: &BTreeMap<String, (f64, DuplexMode)>,
+            duplex_by_name: &BTreeMap<String, DuplexMode>,
+        ) -> Option<(f64, DuplexMode)> {
+            if depth > 8 {
+                return None;
             }
-        }
-        for _ in 0..8 {
-            if frontier.is_empty() {
-                break;
-            }
-            let mut level_best: Option<(f64, DuplexMode)> = None;
-            let mut next_frontier: Vec<String> = Vec::new();
-            for node in &frontier {
+            if include_node {
                 if let Some(&dup) = duplex_by_name.get(node) {
                     let score = known_by_name.get(node).map(|(b, _)| *b).unwrap_or(0.0);
-                    let take = match level_best {
-                        Some((cur_score, _)) => score > cur_score,
-                        None => true,
-                    };
-                    if take {
-                        level_best = Some((score, dup));
-                    }
+                    return Some((score, dup));
                 }
-                if let Some(parents) = parent_map.get(node) {
-                    for p in parents {
-                        if visited.insert(p.clone()) {
-                            next_frontier.push(p.clone());
+            }
+            let parents = parent_map.get(node)?;
+            let mut best: Option<(f64, DuplexMode)> = None;
+            for p in parents {
+                if path_visited.insert(p.clone()) {
+                    if let Some(cand) = recurse(
+                        p,
+                        true,
+                        depth + 1,
+                        path_visited,
+                        parent_map,
+                        known_by_name,
+                        duplex_by_name,
+                    ) {
+                        let take = match best {
+                            Some((cur_score, _)) => cand.0 > cur_score,
+                            None => true,
+                        };
+                        if take {
+                            best = Some(cand);
                         }
                     }
+                    path_visited.remove(p);
                 }
             }
-            if let Some((_, dup)) = level_best {
-                return Some(dup);
-            }
-            frontier = next_frontier;
+            best
         }
-        None
+
+        let mut path_visited: BTreeSet<String> = BTreeSet::new();
+        path_visited.insert(root.to_string());
+        recurse(
+            root,
+            include_root,
+            0,
+            &mut path_visited,
+            parent_map,
+            known_by_name,
+            duplex_by_name,
+        )
+        .map(|(_, d)| d)
     }
 
     fn resolve_speed_by_branch(
@@ -2155,7 +2188,8 @@ mod tests {
         let t1 = BootInstant::now();
         let t2 = t1 + Duration::from_secs(2);
 
-        let mut wifi = InterfaceData::new("wlp3s0".to_string(), 0, 0, 0, 0);
+        // Usar un nombre ficticio inexistente en /sys/class/net para aislar 100% del hardware real
+        let mut wifi = InterfaceData::new("wlan_test0".to_string(), 0, 0, 0, 0);
         wifi.instance_id = 7;
         wifi.is_wifi = true;
         wifi.duplex = DuplexMode::HalfDuplexWifi;
@@ -2186,15 +2220,15 @@ mod tests {
             dt_secs: 1.0,
             timestamp: Some(t2),
         });
-        collector.interfaces.insert("wlp3s0".to_string(), wifi);
+        collector.interfaces.insert("wlan_test0".to_string(), wifi);
 
         // 1) Consulta `iw` lenta (t1 llega cuando ya existe t2 con 200M sobre 520M):
         //    actualiza t1 y el PHY vigente (130M) porque es la consulta `iw` más reciente,
         //    pero t2 conserva 520M y NO dispara falsa saturación en t2.
         let iw_out = "Connected to aa:bb:cc\n\tSSID: Casa\n\ttx bitrate: 130.0 MBit/s\n".to_string();
-        collector.apply_wifi_link_results(t1, vec![("wlp3s0".to_string(), Some(7), Some(iw_out.clone()))]);
+        collector.apply_wifi_link_results(t1, vec![("wlan_test0".to_string(), Some(7), Some(iw_out.clone()))]);
 
-        let w = collector.interfaces.get("wlp3s0").unwrap();
+        let w = collector.interfaces.get("wlan_test0").unwrap();
         assert_eq!(w.history[0].negotiated_bps, 130_000_000.0, "t1 debe actualizarse");
         assert_eq!(
             w.history[1].negotiated_bps, 520_000_000.0,
@@ -2206,20 +2240,20 @@ mod tests {
         // 2) Consulta `iw` más nueva (t2 = 520M) seguida de una fuera de orden (t0 < t1):
         //    la fuera de orden NO debe pisar el PHY vigente de t2.
         let iw_520 = "Connected to aa:bb:cc\n\tSSID: Casa\n\ttx bitrate: 520.0 MBit/s\n".to_string();
-        collector.apply_wifi_link_results(t2, vec![("wlp3s0".to_string(), Some(7), Some(iw_520))]);
-        collector.apply_wifi_link_results(t1, vec![("wlp3s0".to_string(), Some(7), Some(iw_out.clone()))]);
-        let w_ord = collector.interfaces.get("wlp3s0").unwrap();
+        collector.apply_wifi_link_results(t2, vec![("wlan_test0".to_string(), Some(7), Some(iw_520))]);
+        collector.apply_wifi_link_results(t1, vec![("wlan_test0".to_string(), Some(7), Some(iw_out.clone()))]);
+        let w_ord = collector.interfaces.get("wlan_test0").unwrap();
         assert_eq!(w_ord.negotiated_bps, 520_000_000.0, "Respuesta iw fuera de orden no debe pisar una más nueva");
 
         // 3) Respuesta de una instancia desconectada (instance_id=6 != 7) debe descartarse por completo
-        collector.apply_wifi_link_results(t2, vec![("wlp3s0".to_string(), Some(6), Some(iw_out.clone()))]);
-        let w2 = collector.interfaces.get("wlp3s0").unwrap();
+        collector.apply_wifi_link_results(t2, vec![("wlan_test0".to_string(), Some(6), Some(iw_out.clone()))]);
+        let w2 = collector.interfaces.get("wlan_test0").unwrap();
         assert_eq!(w2.negotiated_bps, 520_000_000.0, "instance_id viejo debe ignorarse");
 
         // 4) Caso complementario: si la respuesta de t2 informa PHY=130M (con tráfico t2=200M >= 65% de 130M),
         //    SÍ debe activarse la saturación (verifica que last_sample_valid=true ejerce update_saturation)
-        collector.apply_wifi_link_results(t2, vec![("wlp3s0".to_string(), Some(7), Some(iw_out))]);
-        let w3 = collector.interfaces.get("wlp3s0").unwrap();
+        collector.apply_wifi_link_results(t2, vec![("wlan_test0".to_string(), Some(7), Some(iw_out))]);
+        let w3 = collector.interfaces.get("wlan_test0").unwrap();
         assert!(w3.is_saturated, "t2 con 200M sobre PHY de 130M debe activar saturación");
     }
 
@@ -2739,7 +2773,6 @@ mod tests {
         wifi.negotiated_bps = 520_000_000.0;
         wifi.tx_phy_mbps = 520.0;
         wifi.rx_phy_mbps = 520.0;
-        wifi.last_sample_valid = true;
         wifi.history.push_back(TrafficSample {
             rx_bps: 80_000_000.0,
             tx_bps: 0.0,
@@ -2886,6 +2919,27 @@ mod tests {
             "Debe explorar todas las ramas y elegir eth1 (1G) aunque esté a mayor profundidad que eth0 (100M)"
         );
         assert_eq!(nested_dup, Some(DuplexMode::FullDuplex));
+
+        // 4c-bis. Virtual con velocidad propia (br_own_spd) sobre ramas físicas a distinta profundidad:
+        //         find_physical_duplex también debe explorar todas las ramas y elegir el dúplex de eth1 (1G FullDuplex),
+        //         no detenerse en eth0 (100M HalfDuplex) de nivel 1.
+        parent_map.insert(
+            "br_own_spd".to_string(),
+            vec!["eth0".to_string(), "vlan_nospeed".to_string()],
+        );
+        known_by_name.insert("br_own_spd".to_string(), (1_000_000_000.0, DuplexMode::Virtual));
+        let (_, own_dup) = resolve_ancestors_from_parents(
+            "br_own_spd",
+            true,
+            &parent_map,
+            &known_by_name,
+            &duplex_by_name,
+        );
+        assert_eq!(
+            own_dup,
+            Some(DuplexMode::FullDuplex),
+            "find_physical_duplex debe explorar todas las ramas y elegir el ancestro físico más rápido"
+        );
 
         // 4d. Si /proc/net/dev falla durante 10 min, window_now avanza y expira muestras > 300 s
         let mut stale = InterfaceData::new("eth0".to_string(), 0, 0, 0, 0);
