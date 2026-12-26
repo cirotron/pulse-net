@@ -360,6 +360,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut context_menu = ContextMenuState::default();
     let mut toast: Option<(String, bool, BootInstant)> = None;
     let mut pending_screenshot = false;
+    let mut should_exit = false;
     let screenshot_worker = ScreenshotWorker::new();
     let mut freeze_state = FreezeState::default();
     let mut frozen_snapshot: Option<BTreeMap<String, InterfaceData>> = None;
@@ -423,7 +424,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 Event::ClientMessage(ev) => {
                     if is_delete_message(&ev, wm_protocols, wm_delete_window) {
-                        return Ok(());
+                        should_exit = true;
+                        break;
                     }
                 }
                 Event::MotionNotify(ev) => {
@@ -778,7 +780,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
 
                     match sym {
-                        XK_LOWER_Q | XK_UPPER_Q | XK_ESCAPE => return Ok(()),
+                        XK_LOWER_Q | XK_UPPER_Q | XK_ESCAPE => {
+                            should_exit = true;
+                            break;
+                        }
                         // Espacio: Pausar / Descongelar visualización con snapshot real
                         XK_SPACE => {
                             freeze_state.is_frozen = !freeze_state.is_frozen;
@@ -1130,12 +1135,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if pending_screenshot {
                 pending_screenshot = false;
                 if let Err(msg) = screenshot_worker.enqueue(renderer.pixmap.clone()) {
+                    eprintln!("Error al guardar captura PNG: {}", msg);
                     toast = Some((
                         msg.to_string(),
                         true,
                         BootInstant::now() + Duration::from_millis(2000),
                     ));
                 }
+            }
+
+            if should_exit {
+                return Ok(());
             }
 
             if let Some((ref msg, is_err, _)) = toast {
@@ -1162,6 +1172,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             )?;
             conn.flush()?;
             needs_redraw = false;
+        }
+
+        if should_exit {
+            return Ok(());
         }
 
         thread::sleep(Duration::from_millis(30));
@@ -1470,6 +1484,12 @@ impl Drop for ScreenshotWorker {
         self.req_tx.take();
         if let Some(h) = self.handle.take() {
             let _ = h.join();
+        }
+        while let Ok(res) = self.res_rx.try_recv() {
+            match res {
+                Ok(path) => println!("Captura guardada: {}", path.display()),
+                Err(e) => eprintln!("Error al guardar captura PNG: {}", e),
+            }
         }
     }
 }
