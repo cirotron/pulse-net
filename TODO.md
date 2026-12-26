@@ -14,7 +14,7 @@ Lista de tareas pendientes, mejoras técnicas y optimizaciones futuras para **Pu
 
 - [ ] **Persistencia opcional de preferencias:** Guardar/cargar última escala ISP, tema (`Dark`/`Light`), estilo (`Clásico`/`wmnet`) y escala (`Lineal`/`Log`) en `~/.config/pulse-net/config.toml` (sin sumar dependencias pesadas).
 - [ ] **Ponderación asimétrica opcional en Half-Duplex Wi-Fi:** Evaluar mostrar o calcular la utilización agregada ponderada $\frac{\text{RX}}{\text{RX}_{\text{PHY}}} + \frac{\text{TX}}{\text{TX}_{\text{PHY}}}$ cuando `tx bitrate` y `rx bitrate` difieren significativamente.
-- [ ] **Exportación rápida de snapshot:** Atajo para guardar el cuadro congelado actual en PNG (o los últimos 5 minutos en CSV) sin dependencias externas.
+- [x] **Exportación rápida de snapshot PNG:** Implementada con `S`/`F12` y menú contextual (`tiny-skia` `png-format` en segundo plano). Pendiente: exportación de los últimos 5 minutos a **CSV**.
 - [ ] **Tests de integración en CI local:** Añadir script/target de pruebas automatizadas con `cargo test` y verificación de `desktop-file-validate assets/pulse-net.desktop`.
 
 ## Largo plazo (Plataforma y ecosistema Suite Pulse)
@@ -22,4 +22,4 @@ Lista de tareas pendientes, mejoras técnicas y optimizaciones futuras para **Pu
 - [ ] **Soporte Wayland nativo (opcional):** Evaluar backend nativo `wayland-client` + `wl_shm` además de X11/XWayland, manteniendo la política de cero GPU 3D.
 - [ ] **Soporte de profundidades X11 distintas de 24/32 bpp:** Detectar el formato de píxel del visual X11 en lugar de asumir siempre 4 bytes/píxel en `present_buffer_chunked`.
 - [ ] **Telemetría `nl80211` vía netlink puro:** Reemplazar el subproceso `iw` por consultas directas por socket `AF_NETLINK` (`nl80211`) para eliminar la dependencia externa de `iw`.
-- [ ] **Licencia formal (`LICENSE`):** Definir y agregar el archivo de licencia del repositorio (ej. MIT o Apache-2.0) unificado para toda la Suite Pulse.
+- [x] **Licencia formal (`LICENSE`):** Publicado bajo licencia dual `MIT OR Apache-2.0` (`LICENSE-MIT` y `LICENSE-APACHE`).

@@ -4,9 +4,11 @@ mod renderer;
 
 use std::collections::BTreeMap;
 use std::env;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process;
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -358,6 +360,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut context_menu = ContextMenuState::default();
     let mut toast: Option<(String, bool, BootInstant)> = None;
     let mut pending_screenshot = false;
+    let (shot_tx, shot_rx) = mpsc::channel::<Result<PathBuf, String>>();
     let mut freeze_state = FreezeState::default();
     let mut frozen_snapshot: Option<BTreeMap<String, InterfaceData>> = None;
     let mut frozen_processes: Option<(Vec<ProcessNetInfo>, ProcessQueryStatus, bool)> = None;
@@ -932,6 +935,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         // S / F12: Guardar captura PNG limpia de la ventana
                         XK_LOWER_S | XK_UPPER_S | XK_F12 => {
                             context_menu.is_open = false;
+                            popup.is_open = false;
+                            popup.custom_input.clear();
                             pending_screenshot = true;
                             needs_redraw = true;
                         }
@@ -1002,6 +1007,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             freeze_state.procs_post_pause = true;
             needs_redraw = true;
         } else if async_updated && !freeze_state.is_frozen {
+            needs_redraw = true;
+        }
+
+        while let Ok(res) = shot_rx.try_recv() {
+            match res {
+                Ok(path) => {
+                    let fname = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("captura.png");
+                    println!("Captura guardada: {}", path.display());
+                    toast = Some((
+                        format!("✓ Captura: {}", fname),
+                        false,
+                        BootInstant::now() + Duration::from_millis(2500),
+                    ));
+                }
+                Err(e) => {
+                    eprintln!("Error al guardar captura PNG: {}", e);
+                    toast = Some((
+                        format!("Error al guardar PNG: {}", e),
+                        true,
+                        BootInstant::now() + Duration::from_millis(3000),
+                    ));
+                }
+            }
             needs_redraw = true;
         }
 
@@ -1098,28 +1129,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             if pending_screenshot {
                 pending_screenshot = false;
-                match save_screenshot_png(&renderer.pixmap) {
-                    Ok(path) => {
-                        let fname = path
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("captura.png");
-                        println!("Captura guardada: {}", path.display());
-                        toast = Some((
-                            format!("✓ Captura: {}", fname),
-                            false,
-                            BootInstant::now() + Duration::from_millis(2500),
-                        ));
-                    }
-                    Err(e) => {
-                        eprintln!("Error al guardar captura PNG: {}", e);
-                        toast = Some((
-                            format!("Error al guardar PNG: {}", e),
-                            true,
-                            BootInstant::now() + Duration::from_millis(3000),
-                        ));
-                    }
-                }
+                let pixmap_clone = renderer.pixmap.clone();
+                let tx = shot_tx.clone();
+                thread::spawn(move || {
+                    let res = save_screenshot_png(&pixmap_clone);
+                    let _ = tx.send(res);
+                });
             }
 
             if let Some((ref msg, is_err, _)) = toast {
@@ -1414,12 +1429,51 @@ fn set_window_min_size<C: Connection>(
     Ok(())
 }
 
-fn save_screenshot_png(pixmap: &tiny_skia::Pixmap) -> Result<PathBuf, Box<dyn std::error::Error>> {
+fn save_screenshot_png(pixmap: &tiny_skia::Pixmap) -> Result<PathBuf, String> {
     let dir = resolve_screenshot_dir();
     let slug = local_timestamp_slug();
-    let path = unique_screenshot_path(&dir, &slug);
-    pixmap.save_png(&path)?;
+    save_screenshot_png_to_dir(pixmap, &dir, &slug)
+}
+
+fn save_screenshot_png_to_dir(
+    pixmap: &tiny_skia::Pixmap,
+    dir: &Path,
+    slug: &str,
+) -> Result<PathBuf, String> {
+    let png_bytes = pixmap
+        .encode_png()
+        .map_err(|e| format!("error codificando PNG: {}", e))?;
+    let (path, mut file) = create_unique_screenshot_file(dir, slug)?;
+    if let Err(e) = file.write_all(&png_bytes) {
+        let _ = fs::remove_file(&path);
+        return Err(format!("error escribiendo archivo: {}", e));
+    }
     Ok(path)
+}
+
+fn create_unique_screenshot_file(dir: &Path, slug: &str) -> Result<(PathBuf, fs::File), String> {
+    let base = dir.join(format!("pulse-net_{}.png", slug));
+    match OpenOptions::new().write(true).create_new(true).open(&base) {
+        Ok(f) => return Ok((base, f)),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    for n in 1..1000u32 {
+        let candidate = dir.join(format!("pulse-net_{}_{}.png", slug, n));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(f) => return Ok((candidate, f)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err(format!(
+        "se agotaron los nombres disponibles para pulse-net_{}.png (_1.._999)",
+        slug
+    ))
 }
 
 fn resolve_screenshot_dir() -> PathBuf {
@@ -1453,20 +1507,6 @@ fn resolve_screenshot_dir() -> PathBuf {
         }
     }
     PathBuf::from(".")
-}
-
-fn unique_screenshot_path(dir: &Path, slug: &str) -> PathBuf {
-    let base = dir.join(format!("pulse-net_{}.png", slug));
-    if !base.exists() {
-        return base;
-    }
-    for n in 1..1000u32 {
-        let candidate = dir.join(format!("pulse-net_{}_{}.png", slug, n));
-        if !candidate.exists() {
-            return candidate;
-        }
-    }
-    base
 }
 
 fn local_timestamp_slug() -> String {
@@ -1651,16 +1691,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
 
-        let p0 = unique_screenshot_path(&tmp, "2026-12-25_22-00-00");
+        let (p0, _) = create_unique_screenshot_file(&tmp, "2026-12-25_22-00-00").unwrap();
         assert_eq!(p0.file_name().unwrap(), "pulse-net_2026-12-25_22-00-00.png");
-        std::fs::write(&p0, b"png0").unwrap();
 
-        let p1 = unique_screenshot_path(&tmp, "2026-12-25_22-00-00");
+        let (p1, _) = create_unique_screenshot_file(&tmp, "2026-12-25_22-00-00").unwrap();
         assert_eq!(p1.file_name().unwrap(), "pulse-net_2026-12-25_22-00-00_1.png");
-        std::fs::write(&p1, b"png1").unwrap();
 
-        let p2 = unique_screenshot_path(&tmp, "2026-12-25_22-00-00");
+        let (p2, _) = create_unique_screenshot_file(&tmp, "2026-12-25_22-00-00").unwrap();
         assert_eq!(p2.file_name().unwrap(), "pulse-net_2026-12-25_22-00-00_2.png");
+
+        // Guardar PNG real de forma exclusiva no debe sobrescribir archivos existentes
+        let pix = tiny_skia::Pixmap::new(16, 16).unwrap();
+        let saved = save_screenshot_png_to_dir(&pix, &tmp, "2026-12-25_22-00-00").unwrap();
+        assert_eq!(saved.file_name().unwrap(), "pulse-net_2026-12-25_22-00-00_3.png");
+        assert!(std::fs::metadata(&saved).unwrap().len() > 0);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

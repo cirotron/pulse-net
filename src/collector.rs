@@ -1126,12 +1126,16 @@ impl NetworkCollector {
 
         if !historical_wifi_updates.is_empty() {
             // Propagar corrección histórica usando la fuente guardada en cada muestra (`sample.speed_source`)
-            // o, si aún no existía al crearse la muestra, la fuente actual de la interfaz virtual.
-            // Se ejecuta ANTES de que `apply_virtual_inherited_speeds(None)` pueda limpiar `inherited_speed_source`
-            // ante un fallo de `iw` o un cambio de ruta.
+            // o, si aún no existía al crearse la muestra y no tiene velocidad propia, la fuente actual.
+            // Se ejecuta ANTES de `apply_virtual_inherited_speeds(None)` y sin filtrar por `!iface.has_own_speed`
+            // para no perder muestras históricas si la interfaz adquirió velocidad propia mientras `iw` corría.
             for iface in self.interfaces.values_mut() {
-                if iface.duplex == DuplexMode::Virtual && !iface.has_own_speed {
-                    let current_src = iface.inherited_speed_source.clone();
+                if iface.duplex == DuplexMode::Virtual {
+                    let current_src = if !iface.has_own_speed {
+                        iface.inherited_speed_source.clone()
+                    } else {
+                        None
+                    };
                     if let Some(sample) = iface
                         .history
                         .iter_mut()
@@ -1434,7 +1438,7 @@ pub(crate) fn resolve_parent_ifaces(
 
 /// Recorre la jerarquía de interfaces inferiores (`parent_map`, por niveles hasta profundidad 8)
 /// y devuelve `(mejor_velocidad_conocida, duplex_fisico)` eligiendo el miembro activo más rápido
-/// cuando un bridge o bond tiene múltiples `lower_*`.
+/// cuando un bridge o bond tiene múltiples `lower_*` y resolviendo el dúplex desde la misma rama ganadora.
 pub(crate) fn resolve_ancestors_from_parents(
     start: &str,
     include_start: bool,
@@ -1442,6 +1446,58 @@ pub(crate) fn resolve_ancestors_from_parents(
     known_by_name: &BTreeMap<String, (f64, DuplexMode)>,
     duplex_by_name: &BTreeMap<String, DuplexMode>,
 ) -> (Option<(String, f64, DuplexMode)>, Option<DuplexMode>) {
+    fn find_physical_duplex(
+        root: &str,
+        include_root: bool,
+        parent_map: &BTreeMap<String, Vec<String>>,
+        known_by_name: &BTreeMap<String, (f64, DuplexMode)>,
+        duplex_by_name: &BTreeMap<String, DuplexMode>,
+    ) -> Option<DuplexMode> {
+        let mut visited: BTreeSet<String> = BTreeSet::new();
+        let mut frontier: Vec<String> = Vec::new();
+        visited.insert(root.to_string());
+        if include_root {
+            frontier.push(root.to_string());
+        } else if let Some(parents) = parent_map.get(root) {
+            for p in parents {
+                if visited.insert(p.clone()) {
+                    frontier.push(p.clone());
+                }
+            }
+        }
+        for _ in 0..8 {
+            if frontier.is_empty() {
+                break;
+            }
+            let mut level_best: Option<(f64, DuplexMode)> = None;
+            let mut next_frontier: Vec<String> = Vec::new();
+            for node in &frontier {
+                if let Some(&dup) = duplex_by_name.get(node) {
+                    let score = known_by_name.get(node).map(|(b, _)| *b).unwrap_or(0.0);
+                    let take = match level_best {
+                        Some((cur_score, _)) => score > cur_score,
+                        None => true,
+                    };
+                    if take {
+                        level_best = Some((score, dup));
+                    }
+                }
+                if let Some(parents) = parent_map.get(node) {
+                    for p in parents {
+                        if visited.insert(p.clone()) {
+                            next_frontier.push(p.clone());
+                        }
+                    }
+                }
+            }
+            if let Some((_, dup)) = level_best {
+                return Some(dup);
+            }
+            frontier = next_frontier;
+        }
+        None
+    }
+
     let mut visited: BTreeSet<String> = BTreeSet::new();
     let mut frontier: Vec<String> = Vec::new();
     visited.insert(start.to_string());
@@ -1457,38 +1513,21 @@ pub(crate) fn resolve_ancestors_from_parents(
     }
 
     let mut best_speed: Option<(String, f64, DuplexMode)> = None;
-    let mut best_duplex: Option<(f64, DuplexMode)> = None;
-
     for _ in 0..8 {
         if frontier.is_empty() {
             break;
         }
         let mut level_best_speed: Option<(String, f64, DuplexMode)> = None;
-        let mut level_best_duplex: Option<(f64, DuplexMode)> = None;
         let mut next_frontier: Vec<String> = Vec::new();
 
         for node in &frontier {
-            if best_speed.is_none() {
-                if let Some(&(bps, dup)) = known_by_name.get(node) {
-                    let take = match &level_best_speed {
-                        Some((_, cur_bps, _)) => bps > *cur_bps,
-                        None => true,
-                    };
-                    if take {
-                        level_best_speed = Some((node.clone(), bps, dup));
-                    }
-                }
-            }
-            if best_duplex.is_none() {
-                if let Some(&dup) = duplex_by_name.get(node) {
-                    let score = known_by_name.get(node).map(|(b, _)| *b).unwrap_or(0.0);
-                    let take = match level_best_duplex {
-                        Some((cur_score, _)) => score > cur_score,
-                        None => true,
-                    };
-                    if take {
-                        level_best_duplex = Some((score, dup));
-                    }
+            if let Some(&(bps, dup)) = known_by_name.get(node) {
+                let take = match &level_best_speed {
+                    Some((_, cur_bps, _)) => bps > *cur_bps,
+                    None => true,
+                };
+                if take {
+                    level_best_speed = Some((node.clone(), bps, dup));
                 }
             }
             if let Some(parents) = parent_map.get(node) {
@@ -1500,19 +1539,25 @@ pub(crate) fn resolve_ancestors_from_parents(
             }
         }
 
-        if best_speed.is_none() && level_best_speed.is_some() {
-            best_speed = level_best_speed;
-        }
-        if best_duplex.is_none() && level_best_duplex.is_some() {
-            best_duplex = level_best_duplex;
-        }
-        if best_speed.is_some() && best_duplex.is_some() {
+        if let Some(hit) = level_best_speed {
+            best_speed = Some(hit);
             break;
         }
         frontier = next_frontier;
     }
 
-    (best_speed, best_duplex.map(|(_, d)| d))
+    // Resolver el dúplex físico siguiendo la rama del nodo ganador de velocidad (evita mezclar
+    // velocidad de una VLAN rápida con el dúplex de otra placa física distinta bajo el mismo bridge).
+    let phys_duplex = best_speed
+        .as_ref()
+        .and_then(|(src, _, _)| {
+            find_physical_duplex(src, true, parent_map, known_by_name, duplex_by_name)
+        })
+        .or_else(|| {
+            find_physical_duplex(start, include_start, parent_map, known_by_name, duplex_by_name)
+        });
+
+    (best_speed, phys_duplex)
 }
 
 fn read_iface_ifindex(name: &str) -> Option<u32> {
@@ -2747,5 +2792,46 @@ mod tests {
             "Bridge/VLAN con múltiples lower_* debe elegir el miembro activo más rápido"
         );
         assert_eq!(dup, Some(DuplexMode::FullDuplex));
+
+        // 4. Bridge mixto (física lenta eth0 Half-Duplex + VLAN rápida eth1.10 sobre eth1 Full-Duplex):
+        //    debe tomar la velocidad de eth1.10 Y el dúplex de eth1 (FullDuplex), nunca mezclar con eth0.
+        parent_map.insert(
+            "br_mix".to_string(),
+            vec!["eth0".to_string(), "eth1.10".to_string()],
+        );
+        parent_map.insert("eth1.10".to_string(), vec!["eth1".to_string()]);
+        known_by_name.insert("eth1.10".to_string(), (1_000_000_000.0, DuplexMode::Virtual));
+        let (mix_spd, mix_dup) = resolve_ancestors_from_parents(
+            "br_mix",
+            false,
+            &parent_map,
+            &known_by_name,
+            &duplex_by_name,
+        );
+        assert_eq!(
+            mix_spd,
+            Some(("eth1.10".to_string(), 1_000_000_000.0, DuplexMode::Virtual))
+        );
+        assert_eq!(
+            mix_dup,
+            Some(DuplexMode::FullDuplex),
+            "En bridge mixto el dúplex debe resolverse desde la rama ganadora (eth1.10 -> eth1)"
+        );
+
+        // 5. Si una virtual adquiere has_own_speed=true mientras iw está en vuelo, una muestra
+        //    histórica previa que guardó speed_source="wlp3s0" debe corregirse igual.
+        if let Some(ts_mut) = collector.interfaces.get_mut("tailscale0") {
+            ts_mut.has_own_speed = true;
+            ts_mut.history.back_mut().unwrap().negotiated_bps = 520_000_000.0;
+            ts_mut.history.back_mut().unwrap().speed_known = true;
+        }
+        let iw_130 = "Connected to aa:bb:cc\n\tSSID: Casa\n\ttx bitrate: 130.0 MBit/s\n".to_string();
+        collector.apply_wifi_link_results(t1, vec![("wlp3s0".to_string(), Some(1), Some(iw_130))]);
+        let ts_after = collector.interfaces.get("tailscale0").unwrap();
+        assert_eq!(
+            ts_after.history.back().unwrap().negotiated_bps,
+            130_000_000.0,
+            "Muestra histórica con speed_source debe corregirse aunque has_own_speed haya cambiado después"
+        );
     }
 }
