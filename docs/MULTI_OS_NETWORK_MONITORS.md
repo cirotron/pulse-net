@@ -176,7 +176,7 @@ En las estaciones de trabajo visuales de **Silicon Graphics (SGI)** bajo **IRIX 
 
 ```mermaid
 flowchart TD
-    A["Kernel IRIX / Linux /proc"] --> B["pmcd + pmda-network (PCP)"]
+    A["Kernel IRIX / Linux /proc"] --> B["pmcd + pmdairix / pmdalinux (PCP)"]
     B --> C["pmchart (Visualizador)"]
     C --> D["Pausa / Inspección Histórica"]
     D --> E["Cursor Crosshair + Tooltip"]

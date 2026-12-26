@@ -94,7 +94,7 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
 | **`U`** | Ciclar modos de escala del eje Y |
 | **`H`** | Mostrar u ocultar la curva de ocupación total Half-Duplex ($\text{RX} + \text{TX}$, solo estilo Clásico; Wi-Fi, túneles sobre Wi-Fi y Ethernet half-duplex) |
 | **`T`** | Alternar tema: **Oscuro Moderno** $\leftrightarrow$ **Clásico Claro** |
-| **`A`** | Mostrar todas las interfaces activas apiladas |
+| **`A`** | Mostrar todas las interfaces activas apiladas (y volver a ocultar las inactivas `DOWN`) |
 | **`I`** | Incluir u ocultar interfaces desconectadas (`DOWN`) |
 | **`1` / `2` / `3` / `4`** | Ver únicamente la interfaz `#1`, `#2`, `#3` o `#4` (activas físicas alfabéticamente primero, luego activas virtuales, y al final las inactivas si están visibles con `I`) |
 | **Rueda / `↑` `↓` / `RePág` `AvPág`** | Desplazar verticalmente las tarjetas cuando hay más interfaces que el alto de pantalla |

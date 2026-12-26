@@ -1451,10 +1451,15 @@ impl PulseNetRenderer {
                     2.0,
                     false,
                 );
+                let rx_lbl_y = if py_rx_peak - 10.0 < plot_top {
+                    (py_rx_peak + 2.0).min(plot_bottom - 10.0)
+                } else {
+                    py_rx_peak - 9.0
+                };
                 self.draw_text(
                     &format!("▲ Peak {}", short_bps(iface.rx_peak_hold_bps)),
                     plot_right - 68.0,
-                    py_rx_peak - 9.0,
+                    rx_lbl_y,
                     9.5,
                     pal.rx_text,
                 );
@@ -1478,10 +1483,15 @@ impl PulseNetRenderer {
                     2.0,
                     false,
                 );
+                let tx_lbl_y = if py_tx_peak - 10.0 < plot_top {
+                    (py_tx_peak + 2.0).min(plot_bottom - 10.0)
+                } else {
+                    py_tx_peak - 9.0
+                };
                 self.draw_text(
                     &format!("▲ Peak {}", short_bps(iface.tx_peak_hold_bps)),
                     plot_right - 143.0,
-                    py_tx_peak - 9.0,
+                    tx_lbl_y,
                     9.5,
                     pal.tx_text,
                 );
@@ -2492,6 +2502,8 @@ fn resolve_glyph_id(font: &FontVec, ch: char) -> ab_glyph::GlyphId {
         '■' => '#',
         '○' => 'o',
         '…' => '.',
+        '✓' => '+',
+        '↕' => '|',
         _ => return gid,
     };
     font.glyph_id(fallback)

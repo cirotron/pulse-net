@@ -2037,7 +2037,17 @@ pub(crate) fn update_peak_hold(
         if now >= until {
             let decay_secs = now.duration_since(until).as_secs_f64().min(dt.max(0.0));
             let decay = 0.90_f64.powf(decay_secs);
-            *peak_bps = (*peak_bps * decay).max(cur_bps);
+            let decayed = *peak_bps * decay;
+            if cur_bps >= decayed {
+                *peak_bps = cur_bps;
+                *hold_until = if cur_bps > 0.0 {
+                    Some(now + Duration::from_secs(3))
+                } else {
+                    None
+                };
+            } else {
+                *peak_bps = decayed;
+            }
         }
     }
 }
@@ -2155,6 +2165,22 @@ mod tests {
         assert!(
             (peak - 90_000_000.0).abs() < 1.0,
             "peak={peak} (esperado 90 Mbps, no 65.61 Mbps)"
+        );
+
+        // Si en t0 + 5 s el tráfico actual (85M) supera el valor decaído (90M * 0.90 = 81M),
+        // se acopla a 85M y debe renovar la retención por 3 s (no caer enseguida en t0 + 6 s).
+        update_peak_hold(
+            &mut peak,
+            &mut until,
+            85_000_000.0,
+            t0 + Duration::from_secs(5),
+            1.0,
+        );
+        assert!((peak - 85_000_000.0).abs() < 1.0);
+        update_peak_hold(&mut peak, &mut until, 0.0, t0 + Duration::from_secs(6), 1.0);
+        assert!(
+            (peak - 85_000_000.0).abs() < 1.0,
+            "Tras acoplarse a 85 Mbps debe sostenerlo 3 s (peak={peak})"
         );
     }
 

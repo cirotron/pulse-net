@@ -80,7 +80,7 @@ ATAJOS DE TECLADO EN LA VENTANA:
     U                  Alternar modos de escala fija / ISP / auto-escala
     H                  Mostrar / ocultar curva de ocupación total Half-Duplex (RX + TX)
     T                  Alternar tema: Oscuro Moderno <-> Claro Clásico
-    A                  Mostrar todas las interfaces activas apiladas
+    A                  Mostrar todas las interfaces activas apiladas (y ocultar inactivas DOWN)
     I                  Incluir / ocultar interfaces desconectadas (DOWN)
     S / F12            Guardar captura de la ventana en PNG (~/Imágenes o ~/Pictures)
     ↑ / ↓ / RePág/AvPág Desplazar verticalmente las tarjetas cuando hay más que el alto de pantalla

@@ -56,7 +56,7 @@ Con la tecla **`U`** (o con la rueda / clic derecho sobre el eje Y) se ciclan **
 3. **7 Presets Fijos de Ancho de Banda ISP (`50`, `100`, `200`, `300`, `500`, `600` y `1000 Mbps`):**
    * Fijan el $100\%$ del eje Y al plan contratado al proveedor (también seleccionable al arrancar con `--isp <MBPS>` o escribiendo un número arbitrario en el menú del eje Y).
 4. **`AUTO-ESCALA (Zoom)`:**
-   * Ajusta el tope del eje Y al pico máximo de los últimos 5 minutos ($+15\%$ de margen), con un **piso mínimo de `100 Kbps`** (`115 Kbps` efectivos tras aplicar el margen del $+15\%$) para evitar saltos extremos con tráfico nulo o mínimo.
+   * Ajusta el tope del eje Y al pico máximo de los últimos 5 minutos ($+15\%$ de margen), con un **piso mínimo de `100 Kbps`** (`115 Kbps` efectivos tras aplicar el margen del $+15\%$) para evitar saltos extremos con tráfico nulo o mínimo. En muestras de medio compartido (**Wi-Fi**, **Ethernet half-duplex** o túneles que heredan ese medio), el pico se calcula sobre la suma $\text{RX} + \text{TX}$ (incluso en estilo `wmnet`, donde esa curva agregada no se dibuja); en muestras Full-Duplex se toma $\max(\text{RX}, \text{TX})$.
 
 > **Nota sobre la alerta de saturación:** La alerta visual (`>=65%` en Wi-Fi o `>=90%` en Ethernet) se evalúa siempre contra la **capacidad negociada (PHY)** del enlace físico, no contra la escala ISP seleccionada, y **no se dispara si la velocidad del enlace es desconocida** (cuando se usa el fallback de `100 Mbps`). Los promedios mostrados (`Prom`) se calculan ponderados por la duración real de cada intervalo ($\frac{\sum v_i \Delta t_i}{\sum \Delta t_i}$).
 
