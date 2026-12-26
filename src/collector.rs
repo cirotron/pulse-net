@@ -1546,16 +1546,17 @@ pub(crate) fn resolve_ancestors_from_parents(
         frontier = next_frontier;
     }
 
-    // Resolver el dúplex físico siguiendo la rama del nodo ganador de velocidad (evita mezclar
-    // velocidad de una VLAN rápida con el dúplex de otra placa física distinta bajo el mismo bridge).
-    let phys_duplex = best_speed
-        .as_ref()
-        .and_then(|(src, _, _)| {
+    // Resolver el dúplex físico exclusivamente desde la rama del nodo ganador de velocidad
+    // (si esa rama no tiene ancestro físico resoluble, se deja en None para no mezclar con otra placa).
+    // Solo se busca desde `start` cuando ninguna rama tiene velocidad conocida todavía.
+    let phys_duplex = match &best_speed {
+        Some((src, _, _)) => {
             find_physical_duplex(src, true, parent_map, known_by_name, duplex_by_name)
-        })
-        .or_else(|| {
+        }
+        None => {
             find_physical_duplex(start, include_start, parent_map, known_by_name, duplex_by_name)
-        });
+        }
+    };
 
     (best_speed, phys_duplex)
 }
@@ -2816,6 +2817,29 @@ mod tests {
             mix_dup,
             Some(DuplexMode::FullDuplex),
             "En bridge mixto el dúplex debe resolverse desde la rama ganadora (eth1.10 -> eth1)"
+        );
+
+        // 4b. Si la rama ganadora tiene velocidad propia pero SIN ancestro físico resoluble,
+        //     el dúplex debe quedar en None y NO caer al dúplex de otra rama (eth0 Half-Duplex).
+        parent_map.insert(
+            "br_orphan".to_string(),
+            vec!["eth0".to_string(), "virt_fast".to_string()],
+        );
+        known_by_name.insert("virt_fast".to_string(), (2_000_000_000.0, DuplexMode::Virtual));
+        let (orphan_spd, orphan_dup) = resolve_ancestors_from_parents(
+            "br_orphan",
+            false,
+            &parent_map,
+            &known_by_name,
+            &duplex_by_name,
+        );
+        assert_eq!(
+            orphan_spd,
+            Some(("virt_fast".to_string(), 2_000_000_000.0, DuplexMode::Virtual))
+        );
+        assert_eq!(
+            orphan_dup, None,
+            "Si la rama ganadora no tiene ancestro físico, no debe mezclar el dúplex de otra rama"
         );
 
         // 5. Si una virtual adquiere has_own_speed=true mientras iw está en vuelo, una muestra

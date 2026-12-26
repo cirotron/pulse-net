@@ -360,7 +360,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut context_menu = ContextMenuState::default();
     let mut toast: Option<(String, bool, BootInstant)> = None;
     let mut pending_screenshot = false;
-    let (shot_tx, shot_rx) = mpsc::channel::<Result<PathBuf, String>>();
+    let screenshot_worker = ScreenshotWorker::new();
     let mut freeze_state = FreezeState::default();
     let mut frozen_snapshot: Option<BTreeMap<String, InterfaceData>> = None;
     let mut frozen_processes: Option<(Vec<ProcessNetInfo>, ProcessQueryStatus, bool)> = None;
@@ -1010,7 +1010,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             needs_redraw = true;
         }
 
-        while let Ok(res) = shot_rx.try_recv() {
+        while let Ok(res) = screenshot_worker.res_rx.try_recv() {
             match res {
                 Ok(path) => {
                     let fname = path
@@ -1129,12 +1129,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             if pending_screenshot {
                 pending_screenshot = false;
-                let pixmap_clone = renderer.pixmap.clone();
-                let tx = shot_tx.clone();
-                thread::spawn(move || {
-                    let res = save_screenshot_png(&pixmap_clone);
-                    let _ = tx.send(res);
-                });
+                if let Err(msg) = screenshot_worker.enqueue(renderer.pixmap.clone()) {
+                    toast = Some((
+                        msg.to_string(),
+                        true,
+                        BootInstant::now() + Duration::from_millis(2000),
+                    ));
+                }
             }
 
             if let Some((ref msg, is_err, _)) = toast {
@@ -1427,6 +1428,50 @@ fn set_window_min_size<C: Connection>(
         &hints,
     )?;
     Ok(())
+}
+
+struct ScreenshotWorker {
+    req_tx: Option<mpsc::SyncSender<tiny_skia::Pixmap>>,
+    res_rx: mpsc::Receiver<Result<PathBuf, String>>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl ScreenshotWorker {
+    fn new() -> Self {
+        let (req_tx, req_rx) = mpsc::sync_channel::<tiny_skia::Pixmap>(2);
+        let (res_tx, res_rx) = mpsc::channel::<Result<PathBuf, String>>();
+        let handle = thread::spawn(move || {
+            while let Ok(pixmap) = req_rx.recv() {
+                let res = save_screenshot_png(&pixmap);
+                let _ = res_tx.send(res);
+            }
+        });
+        Self {
+            req_tx: Some(req_tx),
+            res_rx,
+            handle: Some(handle),
+        }
+    }
+
+    fn enqueue(&self, pixmap: tiny_skia::Pixmap) -> Result<(), &'static str> {
+        let Some(tx) = &self.req_tx else {
+            return Err("trabajador de capturas cerrado");
+        };
+        match tx.try_send(pixmap) {
+            Ok(()) => Ok(()),
+            Err(mpsc::TrySendError::Full(_)) => Err("Captura en curso, esperá un instante"),
+            Err(mpsc::TrySendError::Disconnected(_)) => Err("trabajador de capturas detenido"),
+        }
+    }
+}
+
+impl Drop for ScreenshotWorker {
+    fn drop(&mut self) {
+        self.req_tx.take();
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
 }
 
 fn save_screenshot_png(pixmap: &tiny_skia::Pixmap) -> Result<PathBuf, String> {
