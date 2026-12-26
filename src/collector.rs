@@ -118,7 +118,10 @@ pub enum DuplexMode {
 
 impl DuplexMode {
     pub fn is_shared_medium(self) -> bool {
-        matches!(self, DuplexMode::HalfDuplexWifi | DuplexMode::HalfDuplexWired)
+        matches!(
+            self,
+            DuplexMode::HalfDuplexWifi | DuplexMode::HalfDuplexWired
+        )
     }
 
     pub fn label(self) -> &'static str {
@@ -296,7 +299,13 @@ pub struct InterfaceData {
 }
 
 impl InterfaceData {
-    pub fn new(name: String, rx_bytes: u64, tx_bytes: u64, rx_packets: u64, tx_packets: u64) -> Self {
+    pub fn new(
+        name: String,
+        rx_bytes: u64,
+        tx_bytes: u64,
+        rx_packets: u64,
+        tx_packets: u64,
+    ) -> Self {
         let mut history = VecDeque::with_capacity(HISTORY_LEN);
         for _ in 0..HISTORY_LEN {
             history.push_back(TrafficSample {
@@ -326,8 +335,8 @@ impl InterfaceData {
         {
             DuplexMode::Virtual
         } else {
-            let dup_str = fs::read_to_string(format!("/sys/class/net/{}/duplex", name))
-                .unwrap_or_default();
+            let dup_str =
+                fs::read_to_string(format!("/sys/class/net/{}/duplex", name)).unwrap_or_default();
             match dup_str.trim() {
                 "half" => DuplexMode::HalfDuplexWired,
                 "full" => DuplexMode::FullDuplex,
@@ -335,8 +344,8 @@ impl InterfaceData {
             }
         };
 
-        let oper = fs::read_to_string(format!("/sys/class/net/{}/operstate", name))
-            .unwrap_or_default();
+        let oper =
+            fs::read_to_string(format!("/sys/class/net/{}/operstate", name)).unwrap_or_default();
         let oper_trim = oper.trim();
         let is_up = oper_trim == "up" || oper_trim == "unknown";
 
@@ -565,9 +574,9 @@ impl InterfaceData {
         let Some(ref_ts) = self.window_ref_ts() else {
             return false;
         };
-        self.history.iter().any(|s| {
-            s.uses_shared_medium && effective_dt_in_window(ref_ts, s).is_some()
-        })
+        self.history
+            .iter()
+            .any(|s| s.uses_shared_medium && effective_dt_in_window(ref_ts, s).is_some())
     }
 }
 
@@ -966,8 +975,9 @@ impl NetworkCollector {
                 iface.is_up = sysfs_up;
                 iface.has_own_speed = false;
                 if !is_tun_device(&iface.name) {
-                    let speed_str = fs::read_to_string(format!("/sys/class/net/{}/speed", iface.name))
-                        .unwrap_or_default();
+                    let speed_str =
+                        fs::read_to_string(format!("/sys/class/net/{}/speed", iface.name))
+                            .unwrap_or_default();
                     if let Ok(spd_mbps) = speed_str.trim().parse::<f64>() {
                         if spd_mbps > 0.0 && spd_mbps <= MAX_ISP_MBPS {
                             iface.negotiated_bps = spd_mbps * 1_000_000.0;
@@ -1067,7 +1077,15 @@ impl NetworkCollector {
                             };
                             (up, ssid, None, 0.0, 0.0, 100_000_000.0, false)
                         } else if text.trim().is_empty() {
-                            (iface.is_up, String::new(), None, 0.0, 0.0, 100_000_000.0, false)
+                            (
+                                iface.is_up,
+                                String::new(),
+                                None,
+                                0.0,
+                                0.0,
+                                100_000_000.0,
+                                false,
+                            )
                         } else {
                             let oper = fs::read_to_string(format!(
                                 "/sys/class/net/{}/operstate",
@@ -1102,8 +1120,16 @@ impl NetworkCollector {
 
                             let negotiated_mbps = tx_mbps.max(rx_mbps);
                             if negotiated_mbps > 0.0 {
-                                let tx = if tx_mbps > 0.0 { tx_mbps } else { negotiated_mbps };
-                                let rx = if rx_mbps > 0.0 { rx_mbps } else { negotiated_mbps };
+                                let tx = if tx_mbps > 0.0 {
+                                    tx_mbps
+                                } else {
+                                    negotiated_mbps
+                                };
+                                let rx = if rx_mbps > 0.0 {
+                                    rx_mbps
+                                } else {
+                                    negotiated_mbps
+                                };
                                 (
                                     up,
                                     parsed_ssid,
@@ -1118,7 +1144,15 @@ impl NetworkCollector {
                             }
                         }
                     }
-                    None => (iface.is_up, String::new(), None, 0.0, 0.0, 100_000_000.0, false),
+                    None => (
+                        iface.is_up,
+                        String::new(),
+                        None,
+                        0.0,
+                        0.0,
+                        100_000_000.0,
+                        false,
+                    ),
                 };
 
             // Siempre corregir la muestra histórica correspondiente a `requested_at`
@@ -1346,8 +1380,16 @@ impl NetworkCollector {
                     };
 
                     iface.negotiated_bps = inherited_bps;
-                    iface.tx_phy_mbps = if inherited_known { inherited_bps / 1_000_000.0 } else { 0.0 };
-                    iface.rx_phy_mbps = if inherited_known { inherited_bps / 1_000_000.0 } else { 0.0 };
+                    iface.tx_phy_mbps = if inherited_known {
+                        inherited_bps / 1_000_000.0
+                    } else {
+                        0.0
+                    };
+                    iface.rx_phy_mbps = if inherited_known {
+                        inherited_bps / 1_000_000.0
+                    } else {
+                        0.0
+                    };
                     iface.speed_known = inherited_known;
                     iface.inherited_duplex = inherited_dup;
                     iface.inherited_speed_source = inherited_src;
@@ -1402,9 +1444,7 @@ fn default_route_physical_ifaces() -> Vec<String> {
     if let Ok(text) = fs::read_to_string("/proc/net/ipv6_route") {
         for line in text.lines() {
             let cols: Vec<&str> = line.split_whitespace().collect();
-            if cols.len() >= 10
-                && cols[0] == "00000000000000000000000000000000"
-                && cols[1] == "00"
+            if cols.len() >= 10 && cols[0] == "00000000000000000000000000000000" && cols[1] == "00"
             {
                 let flags = u32::from_str_radix(cols[8], 16).unwrap_or(0);
                 if flags & 0x1 != 0 {
@@ -1603,9 +1643,13 @@ pub(crate) fn resolve_ancestors_from_parents(
         Some((src, _, _)) => {
             find_physical_duplex(src, true, parent_map, known_by_name, duplex_by_name)
         }
-        None => {
-            find_physical_duplex(start, include_start, parent_map, known_by_name, duplex_by_name)
-        }
+        None => find_physical_duplex(
+            start,
+            include_start,
+            parent_map,
+            known_by_name,
+            duplex_by_name,
+        ),
     };
 
     (best_speed, phys_duplex)
@@ -1630,13 +1674,8 @@ pub(crate) fn resolve_primary_phy_for_tunnels(
         {
             continue;
         }
-        let (speed_hit, phys_dup) = resolve_ancestors_from_parents(
-            name,
-            true,
-            parent_map,
-            known_by_name,
-            duplex_by_name,
-        );
+        let (speed_hit, phys_dup) =
+            resolve_ancestors_from_parents(name, true, parent_map, known_by_name, duplex_by_name);
         if let Some((src, bps, dup)) = speed_hit {
             let eff_dup = phys_dup.or(if dup != DuplexMode::Virtual {
                 Some(dup)
@@ -1913,10 +1952,7 @@ fn run_iw_link(iface_name: &str) -> Option<String> {
     None
 }
 
-fn resolve_local_ifaces(
-    local: &str,
-    ip_to_ifaces: &BTreeMap<String, Vec<String>>,
-) -> Vec<String> {
+fn resolve_local_ifaces(local: &str, ip_to_ifaces: &BTreeMap<String, Vec<String>>) -> Vec<String> {
     // Quitar el puerto final (ej. "192.168.1.10:54321" o "[fe80::1%wlp3s0]:1234")
     let host = local.rsplit_once(':').map(|(h, _)| h).unwrap_or(local);
     let host = host.trim_start_matches('[').trim_end_matches(']');
@@ -2151,7 +2187,10 @@ mod tests {
         // Velocidad conocida: RX+TX = 80 Mbps >= 65% de 100 Mbps -> saturada
         wifi.speed_known = true;
         wifi.update_saturation();
-        assert!(wifi.is_saturated, "Wi-Fi al 80% (RX+TX) debe marcar saturada");
+        assert!(
+            wifi.is_saturated,
+            "Wi-Fi al 80% (RX+TX) debe marcar saturada"
+        );
 
         // Ethernet Full-Duplex: usa max(RX, TX), no suma (50M RX + 50M TX sobre 100M -> 50% < 90%)
         let mut eth = InterfaceData::new("eth0".to_string(), 0, 0, 0, 0);
@@ -2173,7 +2212,10 @@ mod tests {
             timestamp: Some(now),
         });
         eth.update_saturation();
-        assert!(!eth.is_saturated, "Ethernet Full-Duplex 50M+50M sobre 100M no está saturada");
+        assert!(
+            !eth.is_saturated,
+            "Ethernet Full-Duplex 50M+50M sobre 100M no está saturada"
+        );
 
         // Ethernet Full-Duplex exactamente al 90% (>=90%) -> saturada
         eth.history.push_back(TrafficSample {
@@ -2188,7 +2230,10 @@ mod tests {
             timestamp: Some(now + Duration::from_secs(1)),
         });
         eth.update_saturation();
-        assert!(eth.is_saturated, "Ethernet Full-Duplex exactamente al 90% debe marcar saturada");
+        assert!(
+            eth.is_saturated,
+            "Ethernet Full-Duplex exactamente al 90% debe marcar saturada"
+        );
     }
 
     #[test]
@@ -2211,11 +2256,7 @@ mod tests {
         // Límite superior y piso inferior sin infinito
         assert_eq!(normalize_manual_mbps(1e308), MAX_ISP_MBPS);
         assert_eq!(normalize_manual_mbps(0.01), 0.1);
-        assert!(
-            ScaleMode::FixedMbps(1e308)
-                .label()
-                .contains("10000000")
-        );
+        assert!(ScaleMode::FixedMbps(1e308).label().contains("10000000"));
 
         // Goodput 65% con PHY de 1 Mbps debe respetar el piso mínimo de 1 Mbps
         let mut wifi = InterfaceData::new("wlp3s0".to_string(), 0, 0, 0, 0);
@@ -2271,42 +2312,76 @@ mod tests {
         // 1) Consulta `iw` lenta (t1 llega cuando ya existe t2 con 200M sobre 520M):
         //    actualiza t1 y el PHY vigente (130M) porque es la consulta `iw` más reciente,
         //    pero t2 conserva 520M y NO dispara falsa saturación en t2.
-        let iw_out = "Connected to aa:bb:cc\n\tSSID: Casa\n\ttx bitrate: 130.0 MBit/s\n".to_string();
-        collector.apply_wifi_link_results(t1, vec![("wlan_test0".to_string(), Some(7), Some(iw_out.clone()))]);
+        let iw_out =
+            "Connected to aa:bb:cc\n\tSSID: Casa\n\ttx bitrate: 130.0 MBit/s\n".to_string();
+        collector.apply_wifi_link_results(
+            t1,
+            vec![("wlan_test0".to_string(), Some(7), Some(iw_out.clone()))],
+        );
 
         let w = collector.interfaces.get("wlan_test0").unwrap();
-        assert_eq!(w.history[0].negotiated_bps, 130_000_000.0, "t1 debe actualizarse");
+        assert_eq!(
+            w.history[0].negotiated_bps, 130_000_000.0,
+            "t1 debe actualizarse"
+        );
         assert_eq!(
             w.history[1].negotiated_bps, 520_000_000.0,
             "t2 (posterior a la consulta) no debe modificarse"
         );
-        assert_eq!(w.negotiated_bps, 130_000_000.0, "Consulta iw más reciente actualiza PHY vigente");
-        assert!(!w.is_saturated, "t2 (200M sobre su propio techo de 520M) no debe marcar saturada");
+        assert_eq!(
+            w.negotiated_bps, 130_000_000.0,
+            "Consulta iw más reciente actualiza PHY vigente"
+        );
+        assert!(
+            !w.is_saturated,
+            "t2 (200M sobre su propio techo de 520M) no debe marcar saturada"
+        );
 
         // 2) Consulta `iw` más nueva (t2 = 520M) seguida de una fuera de orden (t0 < t1):
         //    la fuera de orden NO debe pisar el PHY vigente de t2.
-        let iw_520 = "Connected to aa:bb:cc\n\tSSID: Casa\n\ttx bitrate: 520.0 MBit/s\n".to_string();
-        collector.apply_wifi_link_results(t2, vec![("wlan_test0".to_string(), Some(7), Some(iw_520))]);
-        collector.apply_wifi_link_results(t1, vec![("wlan_test0".to_string(), Some(7), Some(iw_out.clone()))]);
+        let iw_520 =
+            "Connected to aa:bb:cc\n\tSSID: Casa\n\ttx bitrate: 520.0 MBit/s\n".to_string();
+        collector
+            .apply_wifi_link_results(t2, vec![("wlan_test0".to_string(), Some(7), Some(iw_520))]);
+        collector.apply_wifi_link_results(
+            t1,
+            vec![("wlan_test0".to_string(), Some(7), Some(iw_out.clone()))],
+        );
         let w_ord = collector.interfaces.get("wlan_test0").unwrap();
-        assert_eq!(w_ord.negotiated_bps, 520_000_000.0, "Respuesta iw fuera de orden no debe pisar una más nueva");
+        assert_eq!(
+            w_ord.negotiated_bps, 520_000_000.0,
+            "Respuesta iw fuera de orden no debe pisar una más nueva"
+        );
 
         // 3) Respuesta de una instancia desconectada (instance_id=6 != 7) debe descartarse por completo
-        collector.apply_wifi_link_results(t2, vec![("wlan_test0".to_string(), Some(6), Some(iw_out.clone()))]);
+        collector.apply_wifi_link_results(
+            t2,
+            vec![("wlan_test0".to_string(), Some(6), Some(iw_out.clone()))],
+        );
         let w2 = collector.interfaces.get("wlan_test0").unwrap();
-        assert_eq!(w2.negotiated_bps, 520_000_000.0, "instance_id viejo debe ignorarse");
+        assert_eq!(
+            w2.negotiated_bps, 520_000_000.0,
+            "instance_id viejo debe ignorarse"
+        );
 
         // 4) Caso complementario: si la respuesta de t2 informa PHY=130M (con tráfico t2=200M >= 65% de 130M),
         //    SÍ debe activarse la saturación (verifica que last_sample_valid=true ejerce update_saturation)
-        collector.apply_wifi_link_results(t2, vec![("wlan_test0".to_string(), Some(7), Some(iw_out))]);
+        collector
+            .apply_wifi_link_results(t2, vec![("wlan_test0".to_string(), Some(7), Some(iw_out))]);
         let w3 = collector.interfaces.get("wlan_test0").unwrap();
-        assert!(w3.is_saturated, "t2 con 200M sobre PHY de 130M debe activar saturación");
+        assert!(
+            w3.is_saturated,
+            "t2 con 200M sobre PHY de 130M debe activar saturación"
+        );
     }
 
     #[test]
     fn test_resolve_local_iface_formats() {
         let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        map.insert("192.168.1.10".to_string(), vec!["wlp3s0".to_string(), "eth0".to_string()]);
+        map.insert(
+            "192.168.1.10".to_string(),
+            vec!["wlp3s0".to_string(), "eth0".to_string()],
+        );
         map.insert("10.0.0.5".to_string(), vec!["vlan10".to_string()]);
 
         assert_eq!(
@@ -2429,8 +2504,14 @@ mod tests {
         collector.apply_virtual_inherited_speeds(Some(now));
         let ts = collector.interfaces.get_mut("tailscale0").unwrap();
         ts.update_saturation();
-        assert!(!ts.speed_known, "No debe heredar velocidad desconocida del Wi-Fi");
-        assert!(!ts.is_saturated, "No debe disparar saturación falsa con speed desconocida");
+        assert!(
+            !ts.speed_known,
+            "No debe heredar velocidad desconocida del Wi-Fi"
+        );
+        assert!(
+            !ts.is_saturated,
+            "No debe disparar saturación falsa con speed desconocida"
+        );
     }
 
     #[test]
@@ -2512,7 +2593,10 @@ mod tests {
         assert!(is_loopback_socket("127.0.0.53:53", &[]));
         assert!(is_loopback_socket("[::1]:8080", &[]));
         assert!(is_loopback_socket("[::ffff:127.0.0.1]:443", &[]));
-        assert!(!is_loopback_socket("192.168.1.10:54321", &["wlp3s0".to_string()]));
+        assert!(!is_loopback_socket(
+            "192.168.1.10:54321",
+            &["wlp3s0".to_string()]
+        ));
     }
 
     #[test]
@@ -2574,7 +2658,10 @@ mod tests {
         assert_eq!(ts.inherited_duplex, Some(DuplexMode::HalfDuplexWired));
         assert!(ts.uses_shared_medium());
         assert!(!ts.uses_wifi_rules());
-        assert!(ts.is_saturated, "Túnel sobre Ethernet Half-Duplex al 95% debe marcar saturado");
+        assert!(
+            ts.is_saturated,
+            "Túnel sobre Ethernet Half-Duplex al 95% debe marcar saturado"
+        );
 
         // 2b. VLAN con velocidad propia (has_own_speed=true) sobre Ethernet Half-Duplex debe conservar inherited_duplex
         let mut vlan_hd = InterfaceData::new("eth0.20".to_string(), 0, 0, 0, 0);
@@ -2604,7 +2691,9 @@ mod tests {
         bond_vlan.duplex = DuplexMode::Virtual;
         bond_vlan.is_up = true;
         bond_vlan.has_own_speed = false;
-        collector.interfaces.insert("bond0.10".to_string(), bond_vlan);
+        collector
+            .interfaces
+            .insert("bond0.10".to_string(), bond_vlan);
 
         collector.apply_virtual_inherited_speeds(Some(now));
         let bv = collector.interfaces.get("bond0.10").unwrap();
@@ -2645,7 +2734,10 @@ mod tests {
             timestamp: Some(now),
         });
         let auto_c = tun_auto.effective_ceiling_bps(ScaleMode::AutoScale);
-        assert!((auto_c - 90_000_000.0 * 1.15).abs() < 1.0, "auto_c={auto_c}");
+        assert!(
+            (auto_c - 90_000_000.0 * 1.15).abs() < 1.0,
+            "auto_c={auto_c}"
+        );
 
         // 6. Generación de consultas de procesos: reopen incrementa generación y marca rescan si hay una en vuelo
         collector.proc_probe_in_flight = true;
@@ -2656,8 +2748,12 @@ mod tests {
 
         // 7. VLAN con múltiples puntos (eth0.100.200) resuelve padre inmediato eth0.100;
         //    un túnel con punto (vpn.casa) sin padre existente devuelve None
-        assert_eq!(resolve_parent_ifaces("eth0.100.200", None), vec!["eth0.100".to_string()]);
-        let known_set: BTreeSet<String> = ["eth0", "wlp3s0"].into_iter().map(String::from).collect();
+        assert_eq!(
+            resolve_parent_ifaces("eth0.100.200", None),
+            vec!["eth0.100".to_string()]
+        );
+        let known_set: BTreeSet<String> =
+            ["eth0", "wlp3s0"].into_iter().map(String::from).collect();
         assert!(
             resolve_parent_ifaces("vpn.casa", Some(&known_set)).is_empty(),
             "Interfaz virtual con punto cuyo padre no existe no debe tratarse como VLAN"
@@ -2713,7 +2809,9 @@ mod tests {
         vlan20.duplex = DuplexMode::Virtual;
         vlan20.is_up = true;
         vlan20.has_own_speed = false;
-        collector.interfaces.insert("wlp3s0.10.20".to_string(), vlan20);
+        collector
+            .interfaces
+            .insert("wlp3s0.10.20".to_string(), vlan20);
 
         collector.apply_virtual_inherited_speeds(Some(now));
         let v20 = collector.interfaces.get("wlp3s0.10.20").unwrap();
@@ -2751,7 +2849,8 @@ mod tests {
                 timestamp: Some(t_old),
             });
         }
-        let iw_130 = "Connected to aa:bb:cc\n\tSSID: Casa\n\ttx bitrate: 130.0 MBit/s\n".to_string();
+        let iw_130 =
+            "Connected to aa:bb:cc\n\tSSID: Casa\n\ttx bitrate: 130.0 MBit/s\n".to_string();
         collector.apply_wifi_link_results(t_old, vec![("wlp3s0".to_string(), None, Some(iw_130))]);
         let v20_after = collector.interfaces.get("wlp3s0.10.20").unwrap();
         assert_eq!(
@@ -2762,7 +2861,10 @@ mod tests {
 
         // 9. stats_total_half_duplex debe ignorar muestras tomadas en Full-Duplex
         let (hd_max, _, _) = tun_auto.stats_total_half_duplex();
-        assert_eq!(hd_max, 0.0, "Muestras con uses_shared_medium=false no deben entrar en stats HD");
+        assert_eq!(
+            hd_max, 0.0,
+            "Muestras con uses_shared_medium=false no deben entrar en stats HD"
+        );
 
         // 10. Con dos placas Wi-Fi, una respuesta iw de wlan1 no debe reescribir el historial de una virtual sobre wlp3s0
         let mut wlan1 = InterfaceData::new("wlan1".to_string(), 0, 0, 0, 0);
@@ -2785,7 +2887,8 @@ mod tests {
             timestamp: Some(t_old),
         });
         collector.interfaces.insert("wlan1".to_string(), wlan1);
-        let iw_800 = "Connected to 11:22:33\n\tSSID: Otra\n\ttx bitrate: 800.0 MBit/s\n".to_string();
+        let iw_800 =
+            "Connected to 11:22:33\n\tSSID: Otra\n\ttx bitrate: 800.0 MBit/s\n".to_string();
         collector.apply_wifi_link_results(t_old, vec![("wlan1".to_string(), None, Some(iw_800))]);
         let v20_dual = collector.interfaces.get("wlp3s0.10.20").unwrap();
         assert_eq!(
@@ -2860,12 +2963,18 @@ mod tests {
         collector.apply_wifi_link_results(t1, vec![("wlp3s0".to_string(), Some(1), None)]);
         let ts = collector.interfaces.get("tailscale0").unwrap();
         let sample_t1 = ts.history.back().unwrap();
-        assert!(!ts.speed_known, "El túnel debe quedar sin velocidad conocida tras fallo de iw");
+        assert!(
+            !ts.speed_known,
+            "El túnel debe quedar sin velocidad conocida tras fallo de iw"
+        );
         assert!(
             !sample_t1.speed_known,
             "La muestra histórica t1 del túnel debe marcarse speed_known=false al fallar iw"
         );
-        assert!(!ts.is_saturated, "No debe alertar saturación tras fallo de iw");
+        assert!(
+            !ts.is_saturated,
+            "No debe alertar saturación tras fallo de iw"
+        );
 
         // 3. Bridges y bonds con múltiples lower_* resuelven el ancestro activo más rápido y su dúplex
         let mut parent_map: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -2876,8 +2985,14 @@ mod tests {
         parent_map.insert("br0.10".to_string(), vec!["br0".to_string()]);
 
         let mut known_by_name: BTreeMap<String, (f64, DuplexMode)> = BTreeMap::new();
-        known_by_name.insert("eth0".to_string(), (100_000_000.0, DuplexMode::HalfDuplexWired));
-        known_by_name.insert("eth1".to_string(), (1_000_000_000.0, DuplexMode::FullDuplex));
+        known_by_name.insert(
+            "eth0".to_string(),
+            (100_000_000.0, DuplexMode::HalfDuplexWired),
+        );
+        known_by_name.insert(
+            "eth1".to_string(),
+            (1_000_000_000.0, DuplexMode::FullDuplex),
+        );
 
         let mut duplex_by_name: BTreeMap<String, DuplexMode> = BTreeMap::new();
         duplex_by_name.insert("eth0".to_string(), DuplexMode::HalfDuplexWired);
@@ -2904,7 +3019,10 @@ mod tests {
             vec!["eth0".to_string(), "eth1.10".to_string()],
         );
         parent_map.insert("eth1.10".to_string(), vec!["eth1".to_string()]);
-        known_by_name.insert("eth1.10".to_string(), (1_000_000_000.0, DuplexMode::Virtual));
+        known_by_name.insert(
+            "eth1.10".to_string(),
+            (1_000_000_000.0, DuplexMode::Virtual),
+        );
         let (mix_spd, mix_dup) = resolve_ancestors_from_parents(
             "br_mix",
             false,
@@ -2928,7 +3046,10 @@ mod tests {
             "br_orphan".to_string(),
             vec!["eth0".to_string(), "virt_fast".to_string()],
         );
-        known_by_name.insert("virt_fast".to_string(), (2_000_000_000.0, DuplexMode::Virtual));
+        known_by_name.insert(
+            "virt_fast".to_string(),
+            (2_000_000_000.0, DuplexMode::Virtual),
+        );
         let (orphan_spd, orphan_dup) = resolve_ancestors_from_parents(
             "br_orphan",
             false,
@@ -2938,7 +3059,11 @@ mod tests {
         );
         assert_eq!(
             orphan_spd,
-            Some(("virt_fast".to_string(), 2_000_000_000.0, DuplexMode::Virtual))
+            Some((
+                "virt_fast".to_string(),
+                2_000_000_000.0,
+                DuplexMode::Virtual
+            ))
         );
         assert_eq!(
             orphan_dup, None,
@@ -2973,7 +3098,10 @@ mod tests {
             "br_own_spd".to_string(),
             vec!["eth0".to_string(), "vlan_nospeed".to_string()],
         );
-        known_by_name.insert("br_own_spd".to_string(), (1_000_000_000.0, DuplexMode::Virtual));
+        known_by_name.insert(
+            "br_own_spd".to_string(),
+            (1_000_000_000.0, DuplexMode::Virtual),
+        );
         let (_, own_dup) = resolve_ancestors_from_parents(
             "br_own_spd",
             true,
@@ -3002,7 +3130,10 @@ mod tests {
         });
         stale.window_now = Some(t1 + Duration::from_secs(600));
         let (stale_max, stale_avg, _) = stale.stats_rx();
-        assert_eq!(stale_max, 0.0, "Muestras > 300 s respecto a window_now deben expirar");
+        assert_eq!(
+            stale_max, 0.0,
+            "Muestras > 300 s respecto a window_now deben expirar"
+        );
         assert_eq!(stale_avg, 0.0);
 
         // 5. Si una virtual adquiere has_own_speed=true mientras iw está en vuelo, una muestra
@@ -3012,7 +3143,8 @@ mod tests {
             ts_mut.history.back_mut().unwrap().negotiated_bps = 520_000_000.0;
             ts_mut.history.back_mut().unwrap().speed_known = true;
         }
-        let iw_130 = "Connected to aa:bb:cc\n\tSSID: Casa\n\ttx bitrate: 130.0 MBit/s\n".to_string();
+        let iw_130 =
+            "Connected to aa:bb:cc\n\tSSID: Casa\n\ttx bitrate: 130.0 MBit/s\n".to_string();
         collector.apply_wifi_link_results(t1, vec![("wlp3s0".to_string(), Some(1), Some(iw_130))]);
         let ts_after = collector.interfaces.get("tailscale0").unwrap();
         assert_eq!(
@@ -3025,7 +3157,10 @@ mod tests {
         //    Ethernet activo a 1 Gbps, el túnel NO debe heredar 1 Gbps Full-Duplex de Ethernet:
         //    queda con velocidad desconocida (None) y hereda solo HalfDuplexWifi.
         let mut route_known = BTreeMap::new();
-        route_known.insert("enp0s31f6".to_string(), (1_000_000_000.0, DuplexMode::FullDuplex));
+        route_known.insert(
+            "enp0s31f6".to_string(),
+            (1_000_000_000.0, DuplexMode::FullDuplex),
+        );
         let mut route_duplex = BTreeMap::new();
         route_duplex.insert("enp0s31f6".to_string(), DuplexMode::FullDuplex);
         route_duplex.insert("wlan_test0".to_string(), DuplexMode::HalfDuplexWifi);
@@ -3035,7 +3170,11 @@ mod tests {
             &empty_parents,
             &route_known,
             &route_duplex,
-            Some(("enp0s31f6".to_string(), 1_000_000_000.0, DuplexMode::FullDuplex)),
+            Some((
+                "enp0s31f6".to_string(),
+                1_000_000_000.0,
+                DuplexMode::FullDuplex,
+            )),
         );
         assert_eq!(
             p_spd, None,

@@ -125,9 +125,7 @@ fn resize_window_to_fit<C: Connection>(
     renderer.resize(cur_w, target_h);
     conn.configure_window(
         win_id,
-        &ConfigureWindowAux::new()
-            .width(cur_w)
-            .height(target_h),
+        &ConfigureWindowAux::new().width(cur_w).height(target_h),
     )?;
     conn.flush()?;
     Ok(())
@@ -240,7 +238,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let initial_graphs = count_visible_interfaces(&collector.interfaces, &filter_mode, show_inactive);
+    let initial_graphs =
+        count_visible_interfaces(&collector.interfaces, &filter_mode, show_inactive);
 
     let (conn, screen_num) = x11rb::connect(None)?;
     let screen = &conn.setup().roots[screen_num];
@@ -328,14 +327,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
 
     let wm_protocols = conn.intern_atom(false, b"WM_PROTOCOLS")?.reply()?.atom;
-    let wm_delete_window = conn
-        .intern_atom(false, b"WM_DELETE_WINDOW")?
-        .reply()?
-        .atom;
+    let wm_delete_window = conn.intern_atom(false, b"WM_DELETE_WINDOW")?.reply()?.atom;
     let net_wm_name = conn.intern_atom(false, b"_NET_WM_NAME")?.reply()?.atom;
     let utf8_string = conn.intern_atom(false, b"UTF8_STRING")?.reply()?.atom;
     let net_wm_state = conn.intern_atom(false, b"_NET_WM_STATE")?.reply()?.atom;
-    let net_wm_state_above = conn.intern_atom(false, b"_NET_WM_STATE_ABOVE")?.reply()?.atom;
+    let net_wm_state_above = conn
+        .intern_atom(false, b"_NET_WM_STATE_ABOVE")?
+        .reply()?
+        .atom;
 
     conn.change_property8(
         PropMode::REPLACE,
@@ -479,15 +478,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                             freeze_state.is_frozen = !freeze_state.is_frozen;
                                             freeze_state.procs_post_pause = false;
                                             if freeze_state.is_frozen {
-                                                frozen_snapshot = Some(collector.interfaces.clone());
-                                                if collector.show_top_processes && !is_mini_desklet {
+                                                frozen_snapshot =
+                                                    Some(collector.interfaces.clone());
+                                                if collector.show_top_processes && !is_mini_desklet
+                                                {
                                                     frozen_processes = Some((
                                                         collector.top_processes.clone(),
                                                         collector.process_status,
                                                         collector.ip_map_available,
                                                     ));
-                                                    refresh_frozen_procs_once =
-                                                        collector.process_status == ProcessQueryStatus::Loading;
+                                                    refresh_frozen_procs_once = collector
+                                                        .process_status
+                                                        == ProcessQueryStatus::Loading;
                                                 } else {
                                                     frozen_processes = None;
                                                     refresh_frozen_procs_once = false;
@@ -510,6 +512,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         }
                                         ContextAction::ToggleMiniDesklet => {
                                             is_mini_desklet = !is_mini_desklet;
+                                            freeze_state.hover_pos = None;
                                             if is_mini_desklet {
                                                 popup.is_open = false;
                                                 popup.custom_input.clear();
@@ -525,7 +528,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                                 renderer.resize(cur_w, cur_h);
                                                 conn.configure_window(
                                                     win_id,
-                                                    &ConfigureWindowAux::new().width(cur_w).height(cur_h),
+                                                    &ConfigureWindowAux::new()
+                                                        .width(cur_w)
+                                                        .height(cur_h),
                                                 )?;
                                                 set_window_always_on_top(
                                                     &conn,
@@ -542,13 +547,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                                     &conn,
                                                     win_id,
                                                     NORMAL_MIN_WIDTH,
-                                                    ideal_window_height(1, collector.show_top_processes)
-                                                        .min(max_win_h),
+                                                    ideal_window_height(
+                                                        1,
+                                                        collector.show_top_processes,
+                                                    )
+                                                    .min(max_win_h),
                                                 )?;
                                                 renderer.resize(cur_w, cur_h);
                                                 conn.configure_window(
                                                     win_id,
-                                                    &ConfigureWindowAux::new().width(cur_w).height(cur_h),
+                                                    &ConfigureWindowAux::new()
+                                                        .width(cur_w)
+                                                        .height(cur_h),
                                                 )?;
                                                 set_window_always_on_top(
                                                     &conn,
@@ -558,7 +568,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                                     net_wm_state_above,
                                                     false,
                                                 )?;
-                                                if !is_minimal_mode && collector.show_top_processes {
+                                                if !is_minimal_mode && collector.show_top_processes
+                                                {
                                                     if !freeze_state.is_frozen {
                                                         collector.reopen_top_processes();
                                                     } else if frozen_processes.is_none()
@@ -593,7 +604,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                                         .min(max_win_h),
                                                     )?;
                                                 }
-                                                if collector.show_top_processes && !is_mini_desklet {
+                                                if collector.show_top_processes && !is_mini_desklet
+                                                {
                                                     if !freeze_state.is_frozen {
                                                         collector.reopen_top_processes();
                                                     } else if frozen_processes.is_none()
@@ -639,10 +651,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                                 last_click_time = None;
                             } else {
-                                let hit_yaxis = renderer
-                                    .yaxis_hitboxes
-                                    .iter()
-                                    .any(|r| r.contains(mx, my));
+                                let hit_yaxis =
+                                    renderer.yaxis_hitboxes.iter().any(|r| r.contains(mx, my));
                                 if hit_yaxis {
                                     popup.is_open = true;
                                     popup.anchor_y = (my - 30.0).max(4.0);
@@ -652,7 +662,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 } else {
                                     let now_click = Instant::now();
                                     let is_double_click = if let Some(prev_t) = last_click_time {
-                                        now_click.duration_since(prev_t) <= Duration::from_millis(400)
+                                        now_click.duration_since(prev_t)
+                                            <= Duration::from_millis(400)
                                             && (mx - last_click_pos.0).abs() <= 16.0
                                             && (my - last_click_pos.1).abs() <= 16.0
                                     } else {
@@ -669,11 +680,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                                         if let Some(iface_name) = clicked_card {
                                             match &filter_mode {
-                                                FilterMode::SingleName(cur) if cur == &iface_name => {
+                                                FilterMode::SingleName(cur)
+                                                    if cur == &iface_name =>
+                                                {
                                                     filter_mode = FilterMode::AllActive;
                                                 }
                                                 _ => {
-                                                    filter_mode = FilterMode::SingleName(iface_name);
+                                                    filter_mode =
+                                                        FilterMode::SingleName(iface_name);
                                                 }
                                             }
                                             needs_redraw = true;
@@ -697,10 +711,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 needs_redraw = true;
                                 continue;
                             }
-                            let hit_yaxis = renderer
-                                .yaxis_hitboxes
-                                .iter()
-                                .any(|r| r.contains(mx, my));
+                            let hit_yaxis =
+                                renderer.yaxis_hitboxes.iter().any(|r| r.contains(mx, my));
                             let hit_popup = popup.is_open
                                 && renderer
                                     .popup_box_hitbox
@@ -724,10 +736,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             if context_menu.is_open {
                                 continue;
                             }
-                            let hit_yaxis = renderer
-                                .yaxis_hitboxes
-                                .iter()
-                                .any(|r| r.contains(mx, my));
+                            let hit_yaxis =
+                                renderer.yaxis_hitboxes.iter().any(|r| r.contains(mx, my));
                             if hit_yaxis || popup.is_open {
                                 scale_mode = scale_mode.prev();
                                 needs_redraw = true;
@@ -741,10 +751,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             if context_menu.is_open {
                                 continue;
                             }
-                            let hit_yaxis = renderer
-                                .yaxis_hitboxes
-                                .iter()
-                                .any(|r| r.contains(mx, my));
+                            let hit_yaxis =
+                                renderer.yaxis_hitboxes.iter().any(|r| r.contains(mx, my));
                             if hit_yaxis || popup.is_open {
                                 scale_mode = scale_mode.next();
                                 needs_redraw = true;
@@ -791,7 +799,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     popup.is_open = false;
                                 } else if let Ok(val) = trimmed.parse::<f64>() {
                                     if val.is_finite() && (0.1..=MAX_ISP_MBPS).contains(&val) {
-                                        scale_mode = ScaleMode::FixedMbps(normalize_manual_mbps(val));
+                                        scale_mode =
+                                            ScaleMode::FixedMbps(normalize_manual_mbps(val));
                                         popup.is_open = false;
                                         popup.custom_input.clear();
                                     } else {
@@ -857,6 +866,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         // M o D: Alternar Mini-Desklet con EWMH Always-on-Top
                         XK_LOWER_M | XK_UPPER_M | XK_LOWER_D | XK_UPPER_D => {
                             is_mini_desklet = !is_mini_desklet;
+                            freeze_state.hover_pos = None;
                             if is_mini_desklet {
                                 popup.is_open = false;
                                 popup.custom_input.clear();
@@ -908,7 +918,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 if !is_minimal_mode && collector.show_top_processes {
                                     if !freeze_state.is_frozen {
                                         collector.reopen_top_processes();
-                                    } else if frozen_processes.is_none() || freeze_state.procs_post_pause {
+                                    } else if frozen_processes.is_none()
+                                        || freeze_state.procs_post_pause
+                                    {
                                         frozen_processes =
                                             Some((Vec::new(), ProcessQueryStatus::Loading, true));
                                         refresh_frozen_procs_once = true;
@@ -938,7 +950,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             if collector.show_top_processes && !is_mini_desklet {
                                 if !freeze_state.is_frozen {
                                     collector.reopen_top_processes();
-                                } else if frozen_processes.is_none() || freeze_state.procs_post_pause {
+                                } else if frozen_processes.is_none()
+                                    || freeze_state.procs_post_pause
+                                {
                                     // Relanzar consulta post-pausa si no había snapshot del instante pausado
                                     frozen_processes =
                                         Some((Vec::new(), ProcessQueryStatus::Loading, true));
@@ -999,10 +1013,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         // 1..4 (fila superior en cualquier layout o keypad con/sin NumLock)
                         _ => {
-                            if let Some(ch @ '1'..='4') = keymap.digit_or_dot(ev.detail, key_state) {
+                            if let Some(ch @ '1'..='4') = keymap.digit_or_dot(ev.detail, key_state)
+                            {
                                 let idx = (ch as u8 - b'1') as usize;
-                                let source_map = frozen_snapshot.as_ref().unwrap_or(&collector.interfaces);
-                                let all_ordered = ordered_interfaces_from(source_map, show_inactive);
+                                let source_map =
+                                    frozen_snapshot.as_ref().unwrap_or(&collector.interfaces);
+                                let all_ordered =
+                                    ordered_interfaces_from(source_map, show_inactive);
                                 if let Some(&iface) = all_ordered.get(idx) {
                                     filter_mode = FilterMode::SingleName(iface.name.clone());
                                     scroll_offset = 0;
@@ -1111,7 +1128,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     } else if is_mini_desklet {
                         (Vec::new(), format!("{} (no encontrada)", name))
                     } else {
-                        (all_ordered, format!("{} (no encontrada, mostrando todas)", name))
+                        (
+                            all_ordered,
+                            format!("{} (no encontrada, mostrando todas)", name),
+                        )
                     }
                 }
             };
@@ -1379,11 +1399,7 @@ impl KeyboardMap {
             .active_group_index(key, state)
             .and_then(|lvls| lvls.first().copied())
             .filter(|&s| s != 0)
-            .or_else(|| {
-                key.groups
-                    .first()
-                    .and_then(|lvls| lvls.first().copied())
-            })
+            .or_else(|| key.groups.first().and_then(|lvls| lvls.first().copied()))
             .unwrap_or(0);
         if sym_active < 0x0100 || (0xff00..=0xffff).contains(&sym_active) {
             return sym_active;
@@ -1592,7 +1608,10 @@ fn resolve_screenshot_dir() -> PathBuf {
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
         .map(|cfg| PathBuf::from(cfg).join("user-dirs.dirs"))
-        .or_else(|| home.as_deref().map(|h| Path::new(h).join(".config/user-dirs.dirs")));
+        .or_else(|| {
+            home.as_deref()
+                .map(|h| Path::new(h).join(".config/user-dirs.dirs"))
+        });
     if let Some(user_dirs) = user_dirs_path {
         if let Ok(content) = fs::read_to_string(user_dirs) {
             for line in content.lines() {
@@ -1738,16 +1757,24 @@ mod tests {
         let keymap = KeyboardMap {
             min_keycode: 10,
             keys: vec![
-                KeyGroups { groups: vec![vec![0xff9c, XK_KP_0 + 1]] },
-                KeyGroups { groups: vec![vec![0x0026, XK_0 + 1]] },
-                KeyGroups { groups: vec![vec![0x06ca, 0x06ea], vec![XK_LOWER_Q, XK_UPPER_Q]] },
-                KeyGroups { groups: vec![vec![XK_KP_SEPARATOR]] },
+                KeyGroups {
+                    groups: vec![vec![0xff9c, XK_KP_0 + 1]],
+                },
+                KeyGroups {
+                    groups: vec![vec![0x0026, XK_0 + 1]],
+                },
+                KeyGroups {
+                    groups: vec![vec![0x06ca, 0x06ea], vec![XK_LOWER_Q, XK_UPPER_Q]],
+                },
+                KeyGroups {
+                    groups: vec![vec![XK_KP_SEPARATOR]],
+                },
                 KeyGroups {
                     groups: vec![
                         vec![XK_LOWER_Q, XK_UPPER_Q, 0x0040, 0x0040], // grupo 0 con niveles AltGr
-                        vec![XK_LOWER_A, XK_UPPER_A],                // grupo 1 (FR)
-                        vec![XK_LOWER_P, XK_UPPER_P],                // grupo 2 (3.er layout)
-                        vec![XK_LOWER_M, XK_UPPER_M],                // grupo 3 (4.to layout)
+                        vec![XK_LOWER_A, XK_UPPER_A],                 // grupo 1 (FR)
+                        vec![XK_LOWER_P, XK_UPPER_P],                 // grupo 2 (3.er layout)
+                        vec![XK_LOWER_M, XK_UPPER_M],                 // grupo 3 (4.to layout)
                     ],
                 },
             ],
@@ -1757,33 +1784,59 @@ mod tests {
         let group2_state: u16 = 2 << 13;
         let group3_state: u16 = 3 << 13;
         assert_eq!(keymap.digit_or_dot(10, 0), Some('1'), "KP_1 con NumLock");
-        assert_eq!(keymap.digit_or_dot(11, 0), Some('1'), "Fila numérica en AZERTY");
-        assert_eq!(keymap.digit_or_dot(13, 0), Some('.'), "KP_Separator en layout alemán");
+        assert_eq!(
+            keymap.digit_or_dot(11, 0),
+            Some('1'),
+            "Fila numérica en AZERTY"
+        );
+        assert_eq!(
+            keymap.digit_or_dot(13, 0),
+            Some('.'),
+            "KP_Separator en layout alemán"
+        );
         assert_eq!(
             keymap.keysym(12, 0),
             XK_LOWER_Q,
             "Fallback a letra latina en layout cirílico"
         );
-        assert_eq!(keymap.keysym(14, 0), XK_LOWER_Q, "Grupo 0 (US) debe leer 'q'");
-        assert_eq!(keymap.keysym(14, group1_state), XK_LOWER_A, "Grupo 1 (FR) debe leer 'a'");
-        assert_eq!(keymap.keysym(14, group2_state), XK_LOWER_P, "Grupo 2 (3.er layout) no debe leer AltGr");
-        assert_eq!(keymap.keysym(14, group3_state), XK_LOWER_M, "Grupo 3 (4.to layout) debe leer 'm'");
+        assert_eq!(
+            keymap.keysym(14, 0),
+            XK_LOWER_Q,
+            "Grupo 0 (US) debe leer 'q'"
+        );
+        assert_eq!(
+            keymap.keysym(14, group1_state),
+            XK_LOWER_A,
+            "Grupo 1 (FR) debe leer 'a'"
+        );
+        assert_eq!(
+            keymap.keysym(14, group2_state),
+            XK_LOWER_P,
+            "Grupo 2 (3.er layout) no debe leer AltGr"
+        );
+        assert_eq!(
+            keymap.keysym(14, group3_state),
+            XK_LOWER_M,
+            "Grupo 3 (4.to layout) debe leer 'm'"
+        );
     }
 
     #[test]
     fn test_unique_screenshot_path_and_timestamp_slug() {
         let slug = local_timestamp_slug();
-        assert_eq!(slug.len(), 19, "Formato esperado YYYY-MM-DD_HH-MM-SS: {}", slug);
+        assert_eq!(
+            slug.len(),
+            19,
+            "Formato esperado YYYY-MM-DD_HH-MM-SS: {}",
+            slug
+        );
         assert_eq!(&slug[4..5], "-");
         assert_eq!(&slug[7..8], "-");
         assert_eq!(&slug[10..11], "_");
         assert_eq!(&slug[13..14], "-");
         assert_eq!(&slug[16..17], "-");
 
-        let tmp = std::env::temp_dir().join(format!(
-            "pulse_net_shot_test_{}",
-            std::process::id()
-        ));
+        let tmp = std::env::temp_dir().join(format!("pulse_net_shot_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
 
@@ -1791,15 +1844,24 @@ mod tests {
         assert_eq!(p0.file_name().unwrap(), "pulse-net_2026-12-25_22-00-00.png");
 
         let (p1, _) = create_unique_screenshot_file(&tmp, "2026-12-25_22-00-00").unwrap();
-        assert_eq!(p1.file_name().unwrap(), "pulse-net_2026-12-25_22-00-00_1.png");
+        assert_eq!(
+            p1.file_name().unwrap(),
+            "pulse-net_2026-12-25_22-00-00_1.png"
+        );
 
         let (p2, _) = create_unique_screenshot_file(&tmp, "2026-12-25_22-00-00").unwrap();
-        assert_eq!(p2.file_name().unwrap(), "pulse-net_2026-12-25_22-00-00_2.png");
+        assert_eq!(
+            p2.file_name().unwrap(),
+            "pulse-net_2026-12-25_22-00-00_2.png"
+        );
 
         // Guardar PNG real de forma exclusiva no debe sobrescribir archivos existentes
         let pix = tiny_skia::Pixmap::new(16, 16).unwrap();
         let saved = save_screenshot_png_to_dir(&pix, &tmp, "2026-12-25_22-00-00").unwrap();
-        assert_eq!(saved.file_name().unwrap(), "pulse-net_2026-12-25_22-00-00_3.png");
+        assert_eq!(
+            saved.file_name().unwrap(),
+            "pulse-net_2026-12-25_22-00-00_3.png"
+        );
         assert!(std::fs::metadata(&saved).unwrap().len() > 0);
 
         let _ = std::fs::remove_dir_all(&tmp);

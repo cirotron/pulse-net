@@ -17,16 +17,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install monospace font for renderer tests
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-dejavu-core
+      - name: Install monospace font & desktop-file-utils
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-dejavu-core desktop-file-utils
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Validate desktop entry
+        run: desktop-file-validate assets/pulse-net.desktop
 
       - name: Run tests
         run: cargo test --verbose
@@ -36,3 +42,19 @@ jobs:
 
       - name: Build release binaries
         run: cargo build --release
+
+  msrv:
+    name: MSRV Check (Rust 1.88)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust 1.88.0
+        uses: dtolnay/rust-toolchain@1.88.0
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Cargo check (MSRV 1.88)
+        run: cargo check --all-targets
