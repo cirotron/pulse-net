@@ -2,8 +2,14 @@
 name = "pulse-net"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.88"
 description = "Monitor de interfaces de red ultraliviano de la Suite Pulse con escala fija al 100% del vínculo negociado (Half/Full Duplex)"
 authors = ["Ciro"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/cirotron/pulse-net"
+homepage = "https://github.com/cirotron/pulse-net"
+keywords = ["network", "monitor", "x11", "traffic", "mrtg"]
+categories = ["command-line-utilities", "network-programming"]
 
 [[bin]]
 name = "pulse-net"
@@ -16,7 +22,7 @@ path = "src/bin/pnet.rs"
 [dependencies]
 tiny-skia = { version = "0.11.4", default-features = false, features = ["std", "simd"] }
 ab_glyph = "0.2.32"
-x11rb = "0.13.2"
+x11rb = { version = "0.13.2", features = ["xkb"] }
 
 [profile.release]
 opt-level = 3

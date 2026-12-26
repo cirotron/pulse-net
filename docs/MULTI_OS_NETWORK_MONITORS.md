@@ -1,10 +1,10 @@
 # Monitores Gráficos de Red en Sistemas Operativos Clásicos y Modernos (Solaris, BSD/X11, macOS/NeXTSTEP, OS/2 Warp, BeOS, IRIX, Windows NT a 11 y MRTG)
 
-Este documento analiza la arquitectura interna de recolección de métricas de red, el cálculo de saturación física de enlaces y el diseño visual de los monitores de interfaces de red históricos y modernos en **Sun Solaris (`nicstat`/`kstat`)**, **BSD/X11 (`wmnet`/`bmon`)**, **NeXTSTEP y macOS (`AppIcon`/`Activity Monitor`/`if_data64`)**, **IBM OS/2 Warp (NDIS y el linaje visual de `PULSE.EXE`)**, **BeOS / Haiku (BONE / Replicants)**, **Silicon Graphics IRIX (`pmchart`/PCP)**, **Windows (de los íconos de bandeja de Windows 95/NT a `resmon` en Win7 y Task Manager en Win11)** y el estándar visual de **MRTG (Tobi Oetiker)**, documentando las **12 ideas de ingeniería** adoptadas en **Pulse-Net** (`pulse-net` / `pnet`), miembro de la **Suite Pulse**.
+Este documento analiza la arquitectura interna de recolección de métricas de red, el cálculo de saturación física de enlaces y el diseño visual de los monitores de interfaces de red históricos y modernos en **Sun Solaris (`nicstat`/`kstat`)**, **BSD/X11 (`wmnet`/`iftop`)**, **NeXTSTEP y macOS (`AppIcon`/`Activity Monitor`/`if_data64`)**, **IBM OS/2 Warp (NDIS y el linaje visual de `PULSE.EXE`)**, **BeOS / Haiku (BONE / Replicants)**, **Silicon Graphics IRIX (`pmchart`/PCP)**, **Windows (de los íconos de bandeja de Windows 95/NT a `resmon` en Win7 y Task Manager en Win11)** y el estándar visual de **MRTG (Tobi Oetiker)**, documentando las **12 ideas de ingeniería** adoptadas en **Pulse-Net** (`pulse-net` / `pnet`), miembro de la **Suite Pulse**.
 
 ---
 
-## Parte I: La Fundación Visual: MRTG (Tobi Oetiker) y BSD/X11 (`wmnet`, `bmon`)
+## Parte I: La Fundación Visual: MRTG (Tobi Oetiker) y BSD/X11 (`wmnet`, `iftop`)
 
 ### 1. El Estándar Histórico de MRTG (Multi Router Traffic Grapher, 1995)
 
@@ -31,7 +31,7 @@ MRTG introdujo la directiva crítica `Unscaled: dwmy` (day, week, month, year) b
 
 ---
 
-### 2. BSD / X11: Gráfico Simétrico Opuesto (`wmnet`) y Escala Logarítmica (`bmon`)
+### 2. BSD / X11: Gráfico Simétrico Opuesto (`wmnet`) y Escala Logarítmica (`iftop`)
 
 #### 2.1. El Gráfico Simétrico Opuesto de `wmnet` (Window Maker DockApp)
 Creado originalmente por **Jesse B. Off** (inspirado en la utilidad de LEDs de teclado `tleds`) para la bandeja de aplicaciones (*dock*) del gestor de ventanas Window Maker en Linux y BSD, **`wmnet`** resolvió el problema del solapamiento visual en una baldosa cuadrada diminuta ($56 \times 56$ píxeles):
@@ -40,12 +40,12 @@ Creado originalmente por **Jesse B. Off** (inspirado en la utilidad de LEDs de t
   * **TX (Subida):** Crece desde el **suelo** de la ventana hacia arriba.
 * **Ventaja diagnóstica:** Ambas curvas se encuentran en el centro horizontal sin solaparse jamás. En enlaces asimétricos modernos (como conexiones de fibra óptica o cablemódem donde la bajada supera por mucho a la subida, o en ráfagas Wi-Fi), el operador reconoce instantáneamente si la saturación es en la recepción, en la transmisión o bidireccional.
 
-#### 2.2. Escala Logarítmica $\log_{10}$ de `bmon` (Bandwidth Monitor) y `systat -ifstat`
-Desarrollado originalmente por Thomas Graf para sistemas BSD y Linux, **`bmon`** abordó la enorme disparidad de órdenes de magnitud en el tráfico de paquetes:
+#### 2.2. Escala Logarítmica $\log_{10}$ (estilo `iftop`)
+En el ecosistema Unix/Linux/BSD, herramientas como **`iftop`** (cuya barra superior de ancho de banda arranca en escala lineal y permite alternar a escala logarítmica con **`L` mayúscula** / `Shift+L`, reservando `l` minúscula para filtrar la pantalla) abordaron la enorme disparidad de órdenes de magnitud en el tráfico de paquetes:
 * En una escala lineal convencional de $500\text{ Mbps}$, un flujo interactivo de SSH ($12\text{ Kbps}$), consultas DNS ($2\text{ Kbps}$) o paquetes de control TCP ACK ($40\text{ Kbps}$) ocupan una fracción de píxel, volviéndose completamente invisibles.
 * En **`pulse-net`**, la escala logarítmica toma **1 Kbps** ($\log_{10}(1000) = 3$) como piso del gráfico y mapea el eje Y mediante:
   $$r(v) = \operatorname{clamp}_{[0,1]}\!\left(\frac{\log_{10}(v) - 3}{\log_{10}(\max(10^4, \text{MaxSpeed})) - 3}\right), \quad v > 1000\text{ bps}$$
-  con marcas en potencias de 10 de **1 Kbps a 1 Gbps** en estilo clásico (y **10 Kbps, 1 Mbps y 100 Mbps** por mitad en estilo `wmnet`), permitiendo vigilar simultáneamente micro-tráfico de baja latencia junto a descargas pesadas.
+  con marcas en potencias de 10 de **1 Kbps a 1 Gbps** en estilo clásico (y **10 Kbps, 1 Mbps y 100 Mbps** por mitad en estilo `wmnet` cuando hay suficiente margen vertical sin pisar la línea central del 100%, por lo que `100 Mbps` aparece por encima de ~1,48 Gbps en altura estándar), permitiendo vigilar simultáneamente micro-tráfico de baja latencia junto a descargas pesadas.
 
 ---
 
@@ -77,7 +77,7 @@ Cada interfaz física (controladores `hme`, `qfe`, `bge`, `e1000g`, `ixgbe`) exp
 Creado originalmente por **Brendan Gregg** en Sun Microsystems (circa 2005, primero en Perl y luego en C) y portado posteriormente a Linux por **Tim Cook**, **`nicstat`** resolvió el error conceptual común de asumir que la utilización de red se calcula igual en cualquier interfaz.
 
 #### 4.1. El Modelo Físico Full-Duplex (Ethernet Conmutado)
-En un cable Ethernet Cat5e/Cat6 conectado a un switch full-duplex, el cableado tiene pares trenzados dedicados e independientes para transmisión (`TX+ / TX-`) y recepción (`RX+ / RX-`).
+En un enlace Ethernet conmutado en modo full-duplex (con pares dedicados TX/RX en 100BASE-TX, o los cuatro pares trenzados transmitiendo y recibiendo simultáneamente mediante cancelación de eco híbrida en 1000BASE-T Gigabit):
 * Transmitir a $1000\text{ Mbps}$ no degrada en absoluto la capacidad de recibir a $1000\text{ Mbps}$ simultáneamente.
 * Por lo tanto, la utilización máxima del canal físico no es la suma, sino el **mayor de los dos canales**:
   $$\text{Util}_{\text{FullDuplex}} (\%) = \frac{\max(\text{RX}_{\text{bps}}, \text{TX}_{\text{bps}})}{\text{LinkSpeed}_{\text{bps}}} \times 100$$
@@ -85,19 +85,19 @@ En un cable Ethernet Cat5e/Cat6 conectado a un switch full-duplex, el cableado t
 #### 4.2. El Modelo Físico Half-Duplex (Wi-Fi 802.11 y Ethernet Coaxial Clásico)
 En radiofrecuencia inalámbrica (Wi-Fi 802.11a/b/g/n/ac/ax) o en Ethernet coaxial/hub clásico (10BASE2):
 * El medio físico es un único canal compartido: cuando la placa transmite, no puede recibir en el mismo canal (Wi-Fi 802.11 coordina el acceso con **CSMA/CA**, mientras que Ethernet coaxial Half-Duplex usaba **CSMA/CD**).
-* Por ende, el tiempo de canal consumido es la **suma acumulativa de ambas direcciones**:
-  $$\text{Util}_{\text{HalfDuplex}} (\%) = \frac{\text{RX}_{\text{bps}} + \text{TX}_{\text{bps}}}{\text{NominalBitrate}_{\text{bps}}} \times 100$$
+* Como aproximación de primer orden de la ocupación conjunta del canal (sin medir tiempo de aire real ni retransmisiones/backoff), `pulse-net` suma ambas direcciones:
+  $$\text{Util}_{\text{HalfDuplex}} (\%) \approx \frac{\text{RX}_{\text{bps}} + \text{TX}_{\text{bps}}}{\text{NominalBitrate}_{\text{bps}}} \times 100$$
 
 #### 4.3. Saturación en `nicstat` (`Sat`) y Heurística de Goodput en Wi-Fi (~65% PHY)
 En `nicstat` (y en el *USE Method* de Brendan Gregg), la columna de **saturación (`Sat`)** no se basa en un porcentaje fijo de ancho de banda sino en **contadores directos de congestión del driver y del medio** (como `nocanput`, `norcvbuf`, `defer`, colisiones o descartes de paquetes).
 
-En **`pulse-net`**, como complemento visual en tiempo real sobre enlaces Wi-Fi IEEE 802.11, aplicamos además una **heurística práctica de *goodput* (~65% del bitrate PHY)**: en 802.11 es físicamente imposible alcanzar el 100% del PHY nominal en tráfico TCP/IP debido a:
+En **`pulse-net`**, como complemento visual en tiempo real sobre enlaces Wi-Fi IEEE 802.11, aplicamos además una **heurística práctica de *goodput* estimado (~65% del bitrate PHY)**: en 802.11 es físicamente imposible alcanzar el 100% del PHY nominal en tráfico TCP/IP debido a:
 1. Tiempos de guarda y espaciado inter-trama (`SIFS`, `DIFS`, `EIFS`).
 2. Ventanas de contención exponencial y ranuras de backoff (*Backoff Slots*).
 3. Confirmaciones de nivel de enlace (tramas de control `ACK`).
 4. Preámbulos de sincronización física de modulación PLCP.
 
-Por esa razón de ingeniería 802.11 (y no por un umbral definido por `nicstat`), `pulse-net` dispara una alerta visual cuando $\text{RX} + \text{TX}$ supera el **$65\%$ del PHY rate** en Wi-Fi (o el $90\%$ en Ethernet).
+Por esa razón de ingeniería 802.11 (y no por un umbral definido por `nicstat`), `pulse-net` dispara una alerta visual cuando $\text{RX} + \text{TX} \ge 65\%$ del PHY rate en Wi-Fi Half-Duplex (o cuando $\max(\text{RX}, \text{TX}) \ge 90\%$ del vínculo en Ethernet Full-Duplex, y $\text{RX} + \text{TX} \ge 90\%$ en Ethernet Half-Duplex).
 
 ---
 
@@ -118,17 +118,26 @@ En Mac OS X / macOS, la recolección de estadísticas de bajo nivel no lee archi
 
 ```c
 int mib[] = { CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0 };
-sysctl(mib, 6, NULL, &len, NULL, 0);
-// Devuelve una secuencia de estructuras if_msghdr2 con if_data64 embebida en ifm_data
-struct if_data64 *ifd = &ifm->ifm_data;
-uint64_t ibytes = ifd->ifi_ibytes;
-uint64_t obytes = ifd->ifi_obytes;
-uint64_t baudrate = ifd->ifi_baudrate;
+size_t len = 0;
+sysctl(mib, 6, NULL, &len, NULL, 0);          // 1) Consulta el tamaño requerido
+char *buf = malloc(len);
+sysctl(mib, 6, buf, &len, NULL, 0);           // 2) Obtiene la lista de registros
+for (char *p = buf; p < buf + len; ) {
+    struct if_msghdr2 *ifm = (struct if_msghdr2 *)p;
+    if (ifm->ifm_type == RTM_IFINFO2) {
+        struct if_data64 *ifd = &ifm->ifm_data;
+        uint64_t ibytes = ifd->ifi_ibytes;
+        uint64_t obytes = ifd->ifi_obytes;
+        uint64_t baudrate = ifd->ifi_baudrate;
+    }
+    p += ifm->ifm_msglen;
+}
+free(buf);
 ```
 
 #### 6.1. Retención de Pico (*Peak Hold & Decay*) — Decisión de Diseño en `pulse-net`
 Si bien `Activity Monitor` de macOS no implementa un *peak hold* de 3 segundos en su pestaña de red (se limita a refrescar el gráfico cada 1–5 s), los vúmetros clásicos de audio y monitores de barras estilo NeXTSTEP/OS X `CPU Monitor` popularizaron el marcador de **retención de pico con caída suave**:
-* En **`pulse-net`** adoptamos esa técnica con un temporizador propio de **3 segundos**: ante una ráfaga rápida de paquetes, la línea marcadora de pico sube instantáneamente al máximo, se retiene 3 segundos para no pasar desapercibida y luego decae suavemente (`* 0.90` por segundo) hasta acoplarse con la tasa actual.
+* En **`pulse-net`** adoptamos esa técnica con un temporizador propio de **3 segundos**: cuando el promedio entre muestras (1 Hz) alcanza un pico, la línea marcadora sube al máximo, se retiene 3 segundos para no pasar desapercibida y luego decae suavemente (`* 0.90` por segundo) hasta acoplarse con la tasa actual.
 
 ---
 
@@ -137,7 +146,7 @@ Si bien `Activity Monitor` de macOS no implementa un *peak hold* de 3 segundos e
 ### 7. La Arquitectura de Red en OS/2 Warp (Warp 3, Warp 4 y Warp Server)
 
 En OS/2 Warp, la arquitectura de red combinaba el stack TCP/IP de 32 bits de IBM con controladores **NDIS** (*Network Driver Interface Specification*, estándar co-desarrollado por **3Com y Microsoft** en 1989 y adoptado también por IBM en OS/2):
-* Los controladores NDIS MAC mantenían estadísticas operativas en memoria accesibles mediante llamadas de control de E/S (`DosDevIOCtl`) o la interfaz de sockets BSD de OS/2 (`SIOCGIFSTATS`).
+* Los controladores NDIS MAC mantenían estadísticas operativas en memoria accesibles mediante llamadas de control de E/S (`DosDevIOCtl`) o la interfaz de sockets TCP/IP de OS/2 (`SIOSTATIF` con `struct ifmib`).
 * En cuanto al nombre de nuestra familia (**Suite Pulse**), rinde homenaje al clásico **`PULSE.EXE`** de OS/2 (`\OS2\APPS\PULSE.EXE`, junto con `Pulse` de BeOS): **`PULSE.EXE` era exclusivamente un monitor gráfico de uso de CPU** en Presentation Manager, valorado por su huella mínima y actualización en tiempo real.
 * Los **LEDs de tráfico RX/TX** incorporados en `pulse-net` no provienen de `PULSE.EXE`, sino de los indicadores físicos de actividad de las placas de red/módems y de los íconos parpadeantes de bandeja de Windows 95/98 (y utilidades X11 como `tleds`/`wmnet`).
 
@@ -148,7 +157,7 @@ En OS/2 Warp, la arquitectura de red combinaba el stack TCP/IP de 32 bits de IBM
 ### 8. La Arquitectura Orientada a Medios de BeOS / Haiku y sus Replicants
 
 **BeOS** (creado por Jean-Louis Gassée en Be Inc.) y su sucesor de código abierto **Haiku** fueron diseñados para multiprocesamiento simétrico y baja latencia:
-* En BeOS, el stack de red evolucionó hacia **BONE** (*BeOS Official Networking Environment*); posteriormente **Haiku** incorporó la API de alto nivel `BNetworkRoster` en su *NetworkKit* (`libbnetapi.so`) para enumerar y consultar interfaces de red.
+* En BeOS, el stack de red evolucionó hacia **BONE** (*BeOS Networking Environment*); posteriormente **Haiku** incorporó la API de alto nivel `BNetworkRoster` en su *NetworkKit* (`libbnetapi.so`) para enumerar y consultar interfaces de red.
 * **Replicants (`BShelf` / `BView` / `BArchivable`):** Una característica emblemática de la GUI de BeOS y Haiku es que cualquier componente visual derivado de `BView` que implemente la interfaz **`BArchivable`** (`Archive()` / `Instantiate()`) puede arrastrarse desde su ventana directamente sobre el escritorio (*Tracker*) o la barra de tareas (*Deskbar*).
 * Esto permitía dejar un monitor flotando de forma autónoma sobre el escritorio como un widget permanente sin marco de ventana tradicional.
 
@@ -175,11 +184,11 @@ flowchart TD
 
 #### 9.1. Congelamiento Temporal (*Time-Freeze*) e Inspección con Cursor Crosshair
 Inspirándonos en el flujo de inspección histórica de herramientas de telemetría como **`pmchart`** (que permite pausar/recorrer archivos de métricas y leer valores puntuales):
-1. **Pausa Instantánea mediante Snapshot (*Time-Freeze*):** En `pulse-net`, presionar la barra espaciadora toma una instantánea (*snapshot*) del buffer circular de las últimas 301 muestras (5 minutos) y congela la pantalla mientras el colector sigue muestreando en segundo plano.
-2. **Mira de Precisión (*Crosshair Inspection Tooltip*):** Al mover el puntero del mouse sobre el área de trazado congelada, una línea vertical de mira sigue el cursor proyectando un cuadro flotante (*tooltip*) con:
-   * Tiempo relativo al presente (`Ahora` o `Hace Ns`).
+1. **Pausa Instantánea mediante Snapshot (*Time-Freeze*):** En `pulse-net`, presionar la barra espaciadora toma una instantánea (*snapshot*) del buffer circular de las últimas 301 muestras (y del estado del cajón de procesos) y congela la pantalla mientras el colector sigue muestreando en segundo plano.
+2. **Mira de Precisión (*Crosshair Inspection Tooltip*):** Al mover el puntero del mouse sobre el área de trazado congelada (posicionado en tiempo real sobre una ventana de 300 s), una línea vertical de mira sigue el cursor proyectando un cuadro flotante (*tooltip*) con:
+   * Tiempo real transcurrido respecto de la última muestra (`Ahora` o `Hace Ns`), o aviso si ese instante todavía no tiene datos registrados.
    * Tasa exacta de descarga (`RX`) y subida (`TX`) en bits por segundo formateados.
-   * Porcentaje de ocupación del techo configurado en ese instante.
+   * Porcentaje de ocupación calculado contra el techo/PHY guardado en esa muestra (en modos PHY/Goodput) o contra la escala fija/auto-escala activa; si el techo histórico difiere del techo actual del gráfico, el tooltip muestra explícitamente `Ref. en ese inst.`.
 
 ---
 
@@ -215,13 +224,13 @@ En el diseño y desarrollo de **`pulse-net`** (`pnet`), sintetizamos estas soluc
 ```mermaid
 flowchart TD
     subgraph "Recolección (src/collector.rs)"
-        A["/proc/net/dev (lectura directa - 1 Hz)"] --> C["NetworkCollector"]
-        B["sysfs + iw (cada 3 s)"] --> C
-        D["Sockets TCP/UDP (ss -tupn + ip, solo con P)"] --> C
+        A["/proc/net/dev + sysfs (hilo principal: 1 s / 3 s)"] --> C["NetworkCollector"]
+        B["iw (consultas paralelas por placa, timeout 2 s c/u)"] --> C
+        D["Sockets TCP/UDP (ip + ss en hilo async separado, timeout 2 s, solo con P)"] --> C
     end
     subgraph "Modelo Físico y Matemático"
         C --> E["Full-Duplex vs. Half-Duplex CSMA/CA (Solaris nicstat)"]
-        C --> F["Escala Fija Unscaled (MRTG) + Log10 (BSD bmon)"]
+        C --> F["Escala Fija Unscaled (MRTG) + Log10 (iftop)"]
     end
     subgraph "Motor de Renderizado CPU 2D (src/renderer.rs)"
         E --> G["PulseNetRenderer (tiny-skia + ab_glyph)"]
@@ -237,14 +246,14 @@ flowchart TD
 | **1** | **Escala Fija al 100% del Vínculo (`Unscaled`)** | **MRTG (Tobi Oetiker, 1995)** | El tope vertical representa permanentemente la capacidad física negociada del enlace o el ancho contratado al ISP. RX se dibuja como un área sólida verde esmeralda y TX como una línea azul de contorno con tabla `Máx/Prom/Actual`. | Tecla **`U`** (Modos de Escala) |
 | **2** | **Gráfico Simétrico Opuesto (`wmnet` style)** | **Jesse B. Off, `wmnet` (X11 / Window Maker)** | RX (bajada) ocupa la mitad superior desde el techo hacia el centro y TX (subida) ocupa la mitad inferior desde el suelo hacia el centro, sin superponerse jamás. Permite lectura inmediata de asimetrías de enlace. | Tecla **`O`** (Alternar Opuesto) |
 | **3** | **LEDs de Tráfico Parpadeantes** | **Windows 95/98 (bandeja de red) & `tleds` / hardware NIC** | Indicadores cuadrados luminosos en la cabecera (`■ RX` verde y `■ TX` azul) que se encienden con halo de resplandor cuando hay actividad de paquetes o tráfico en el último segundo. | Visible en cabecera de interfaz |
-| **4** | **Línea de Retención de Pico (*Peak Hold Line*)** | **Vúmetros clásicos & NeXTSTEP/OS X `CPU Monitor` (3 s propios)** | Marcador horizontal sobre la cresta de la curva que retiene el pico máximo alcanzado durante 3 segundos antes de descender suavemente, visibilizando micro-ráfagas UDP/TCP. | Automático en modo completo |
-| **5** | **Alerta Visual de Saturación / Contención Wi-Fi** | **Modelo de utilización de `nicstat` + heurística 802.11 (~65% PHY)** | Supervisa el umbral de alerta contra la capacidad negociada (PHY): `>65%` en Half-Duplex Wi-Fi CSMA/CA o `>90%` en Ethernet (independiente de la escala ISP). Ante carga alta, resalta el borde de la tarjeta con una advertencia ámbar/roja. | Automático en alta carga |
+| **4** | **Línea de Retención de Pico (*Peak Hold Line*)** | **Vúmetros clásicos & NeXTSTEP/OS X `CPU Monitor` (3 s propios)** | Marcador horizontal sobre la cresta de la curva que retiene durante 3 segundos el pico máximo de velocidad promedio entre muestras (1 Hz) antes de descender suavemente. | Automático en modo completo |
+| **5** | **Alerta Visual de Saturación / Contención Wi-Fi** | **Modelo de utilización de `nicstat` + heurística 802.11 (~65% PHY)** | Supervisa el umbral de alerta contra la capacidad negociada (PHY): `>=65%` en Half-Duplex Wi-Fi CSMA/CA o `>=90%` en Ethernet (independiente de la escala ISP). Ante carga alta, resalta el borde de la tarjeta con una advertencia ámbar/roja. | Automático en alta carga |
 | **6** | **Modo "Mini-Desklet" Flotante (*Always-on-Top*)** | **NeXTSTEP AppIcon & BeOS Replicant** | Colapsa la ventana a una baldosa ultracompacta ($270 \times 125$ px) con bandera de ventana flotante (`_NET_WM_STATE_ABOVE`), mostrando un sparkline de alta densidad de la primera interfaz visible para anclar en una esquina. | Tecla **`M`** o **`D`** |
-| **7** | **Pausa Temporal (*Time-Freeze*) y Cursor Crosshair** | **Inspirado en SGI IRIX PCP (`pmchart`)** | Congela el osciloscopio mediante un snapshot permitiendo deslizar una línea vertical de mira (en modo completo) sobre las últimas 301 muestras (0 s a 300 s), mostrando tiempo transcurrido (`Ahora` / `Hace Ns`), velocidad exacta en bps y porcentaje de uso. | Tecla **`Espacio`** |
-| **8** | **Escala Logarítmica $\log_{10}$ para Rango Dinámico** | **BSD `bmon` & `systat -ifstat`** | Mapeo logarítmico del eje Y (piso 1 Kbps) con guías de 1 Kbps a 1 Gbps en estilo clásico (y 10 Kbps, 1 Mbps y 100 Mbps por mitad en estilo `wmnet`), haciendo visibles pings y paquetes SSH junto a descargas masivas. | Tecla **`L`** (Logarítmica) |
+| **7** | **Pausa Temporal (*Time-Freeze*) y Cursor Crosshair** | **Inspirado en SGI IRIX PCP (`pmchart`)** | Congela el osciloscopio mediante un snapshot permitiendo deslizar una línea vertical de mira (en modo completo) sobre la ventana de tiempo real de 300 s (hasta 301 muestras con timestamp), mostrando tiempo transcurrido (`Ahora` / `Hace Ns`), velocidad formateada y porcentaje de uso. | Tecla **`Espacio`** |
+| **8** | **Escala Logarítmica $\log_{10}$ para Rango Dinámico** | **`iftop` (barra logarítmica)** | Mapeo logarítmico del eje Y (piso 1 Kbps) con guías de 1 Kbps a 1 Gbps en estilo clásico (y `10 Kbps`, `1 Mbps` y `100 Mbps` por mitad en estilo `wmnet` cuando hay margen vertical sin pisar el 100%), haciendo visibles pings y paquetes SSH junto a descargas masivas. | Tecla **`L`** (Logarítmica) |
 | **9** | **Cajón Desplegable de Procesos y Conexiones Activas** | **Windows Resource Monitor (`resmon.exe`, Win7)** | Panel inferior desplegable que consulta sockets activos vía `ss -tupn` (mapeados por interfaz vía `ip`), ordenándolos por `ESTAB` y cola activa (`Recv-Q + Send-Q`) y filtrándolos por interfaz al aislar una placa. | Tecla **`P`** (Procesos) |
-| **10** | **Modelo Físico Half-Duplex vs. Full-Duplex** | **Solaris DLPI & `nicstat`** | En interfaces Half-Duplex (Wi-Fi 802.11 y Ethernet half-duplex) grafica en el estilo Clásico la tercera curva punteada amarilla de ocupación total ($\text{RX} + \text{TX}$), mientras que en Ethernet Full-Duplex grafica canales independientes sin penalización. | Tecla **`H`** (Curva Half-Duplex) |
-| **11** | **Selector Interactivo de Escala Fija / ISP** | **MRTG `MaxBytes` interactivo** | Clic izquierdo o rueda del mouse sobre el eje Y para alternar entre el 100% de la capacidad física negociada (PHY), techo Goodput (65%), los 7 presets ISP (`50`, `100`, `200`, `300`, `500`, `600`, `1000 Mbps`), Auto-Escala o valor manual ($\ge 0.1\text{ Mbps}$) por teclado. | Clic / Rueda en el Eje Y |
+| **10** | **Modelo Físico Half-Duplex vs. Full-Duplex** | **Solaris DLPI & `nicstat`** | En interfaces de medio compartido (Wi-Fi 802.11, túneles sobre Wi-Fi y Ethernet half-duplex) grafica en el estilo Clásico la tercera curva punteada amarilla (naranja en tema claro) de ocupación agregada ($\text{RX} + \text{TX}$), mientras que en Ethernet Full-Duplex grafica canales independientes sin penalización. | Tecla **`H`** (Curva Half-Duplex) |
+| **11** | **Selector Interactivo de Escala Fija / ISP** | **MRTG `MaxBytes` interactivo** | Clic izquierdo o rueda del mouse sobre el eje Y para alternar entre el 100% de la capacidad física negociada (PHY), techo Goodput estimado (65%), los 7 presets ISP (`50`, `100`, `200`, `300`, `500`, `600`, `1000 Mbps`), Auto-Escala o valor manual ($0.1$ a $10\,000\,000\text{ Mbps}$) por teclado. | Clic / Rueda en el Eje Y |
 | **12** | **Aislamiento de Interfaz por Doble Clic** | **SGI `gr_osview` & NeXTSTEP Windowing** | Doble clic sobre el gráfico de cualquier interfaz aísla esa placa achicando automáticamente la ventana X11 al alto exacto de una tarjeta, o restaura todas las interfaces activas apiladas. | **Doble Clic** en el gráfico |
 
 ---
@@ -252,6 +261,6 @@ flowchart TD
 ## Parte IX: Arquitectura de Eficiencia Extrema: Por qué CPU 2D y no GPU
 
 Al igual que en **`pulse-cpu`**, `pulse-net` descarta deliberadamente los frameworks GUI basados en GPU 3D (`egui`, `iced`, `wgpu`, `Qt/OpenGL`):
-1. **Consumo de Memoria:** Un monitor 3D con Vulkan/OpenGL asigna entre 50 MB y 110 MB de memoria RAM sólo para inicializar los drivers de Mesa/LLVMpipe y el pipeline de shaders. `pulse-net` opera en **~8 a 12 MB de memoria RAM RSS**.
-2. **Consumo de CPU:** El bucle de eventos sondea eventos X11 con `thread::sleep(30 ms)` (~33 Hz para mantener respuesta inmediata al mouse y teclado) y solo muestrea `/proc/net/dev` y redibuja el lienzo **1 vez por segundo** (o ante interacción del usuario), consumiendo alrededor de **~1–3% de CPU** (≈2.2% típico).
-3. **Renderizado SIMD en CPU:** La rasterización de áreas y líneas mediante `tiny-skia` con instrucciones SIMD (SSE2 por defecto en `x86_64`, o AVX2/NEON al compilar con `-C target-cpu=...` / ARM64) toma **~8–9 milisegundos por cuadro** (≈8.6 ms medido), transfiriéndose a X11 mediante `PutImage` por franjas (`present_buffer_chunked`) con `x11rb`.
+1. **Consumo de Memoria:** Un monitor 3D con Vulkan/OpenGL asigna entre 50 MB y 110 MB de memoria RAM sólo para inicializar los drivers de Mesa/LLVMpipe y el pipeline de shaders. `pulse-net` opera en **~8 a 12 MB de memoria RAM RSS** en tamaño estándar.
+2. **Consumo de CPU:** El bucle de eventos sondea eventos X11 con `thread::sleep(30 ms)` (~33 Hz para mantener respuesta inmediata al mouse y teclado) y solo muestrea `/proc/net/dev` y redibuja el lienzo **1 vez por segundo** (más redibujados bajo demanda ante interacción del usuario o cuando una consulta asíncrona de `iw`/`ss` trae cambios visibles), consumiendo alrededor de **~1–3% de CPU** (≈2.2% típico con el cajón de procesos cerrado).
+3. **Renderizado SIMD en CPU:** El renderizado completo del cuadro —áreas y líneas con `tiny-skia` SIMD (SSE2 por defecto en `x86_64`, o AVX2/NEON con `-C target-cpu=...` / ARM64), rasterizado de texto con `ab_glyph` y conversión BGRA— toma **~7–12 ms por cuadro** en ventana estándar (`880×251 px`, escalando con la resolución y el hardware, con cerca de la mitad en texto), transfiriéndose a X11 mediante `PutImage` por franjas (`present_buffer_chunked`) con `x11rb`.

@@ -2,7 +2,17 @@
   <img src="assets/pulse-net.svg" alt="Pulse-Net" width="72" height="72" />
 </p>
 
+<p align="center">
+  <a href="https://github.com/cirotron/pulse-net/actions/workflows/ci.yml"><img src="https://github.com/cirotron/pulse-net/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" alt="License: MIT OR Apache-2.0" /></a>
+  <img src="https://img.shields.io/badge/rust-1.88%2B-orange.svg" alt="Rust 1.88+" />
+</p>
+
 # Pulse-Net (`pulse-net` / `pnet`) — Suite Pulse
+
+<p align="center">
+  <img src="assets/screenshot.png" alt="Captura de pantalla de Pulse-Net mostrando tráfico Wi-Fi Half-Duplex y Ethernet Gigabit" width="880" />
+</p>
 
 Monitor gráfico nativo ultraliviano para Linux escrito en **Rust**, parte integral de la **Suite Pulse** (en homenaje al clásico *Pulse* de BeOS y OS/2 Warp, sumado a la ingeniería de Solaris, IRIX, NeXTSTEP y Windows NT; con estética visual clásica inspirada en **MRTG** de Tobi Oetiker).
 
@@ -32,7 +42,7 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
 ## Características de la Aplicación
 
 1. **Escala Fija (`Unscaled`) y Selector Interactivo de Ancho de Banda (Eje Y):**
-   - El techo del 100% refleja siempre la capacidad real del enlace (PHY negociado o Goodput efectivo al 65% en Wi-Fi) o el ancho contratado al ISP. Al hacer clic en el eje Y se despliega un selector con presets (50 a 1000 Mbps) y **entrada manual de Mbps ($\ge 0.1$) por teclado** confirmada con `Enter`.
+   - El techo del 100% refleja la capacidad negociada del enlace (PHY negociado o Goodput estimado al 65% en Wi-Fi, con fallback a `100 Mbps` si falta telemetría del driver/`iw` —`65 Mbps` efectivos en Wi-Fi con modo Goodput—) o el ancho contratado al ISP. Al hacer clic en el eje Y se despliega un selector con presets (50 a 1000 Mbps) y **entrada manual de Mbps ($0.1$ a $10\,000\,000$) por teclado** confirmada con `Enter`.
 
 2. **Aislamiento de Interfaz por Doble Clic:**
    - Hacer doble clic sobre cualquier gráfico oculta el resto y redimensiona automáticamente la ventana al alto exacto de esa tarjeta (sin estirar el gráfico). Un segundo doble clic restaura todas las interfaces activas.
@@ -44,22 +54,22 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
    - Indicadores cuadrados luminosos en la cabecera de cada tarjeta (`■ RX` verde y `■ TX` azul) con halo de resplandor que se encienden ante actividad de paquetes o tráfico en el último segundo.
 
 5. **Línea de Retención de Pico (*Peak Hold Line*):**
-   - Marcadores de retención inspirados en vúmetros clásicos que memorizan el nivel máximo alcanzado durante 3 segundos antes de descender suavemente, haciendo visibles ráfagas rápidas de tráfico.
+   - Marcadores de retención inspirados en vúmetros clásicos que memorizan durante 3 segundos el pico máximo de velocidad promedio entre muestras (1 Hz) antes de descender suavemente.
 
 6. **Alerta Visual de Saturación / Contención Wi-Fi (modelo `nicstat` + heurística 802.11):**
-   - Detección automática cuando el tráfico supera el umbral de alerta contra la **capacidad negociada (PHY)** del enlace (`>65%` del PHY en Wi-Fi CSMA/CA o `>90%` en Ethernet, independientemente de la escala ISP elegida). La tarjeta resalta con borde y badge ámbar/rojo de advertencia.
+   - Detección automática cuando el tráfico alcanza o supera el umbral de alerta contra la **capacidad negociada (PHY)** conocida del enlace (`>=65%` del PHY en Wi-Fi CSMA/CA o `>=90%` en Ethernet, independientemente de la escala ISP elegida; desactivada si la velocidad del enlace es desconocida). La tarjeta resalta con borde y badge ámbar/rojo de advertencia.
 
 7. **Modo "Mini-Desklet" Flotante (NeXTSTEP AppIcon / BeOS Replicant — Tecla `M` o `D`):**
    - La ventana se colapsa a una pequeña baldosa de 270×125 px, fija el estado *Always-on-Top* (`_NET_WM_STATE_ABOVE`) y presenta un sparkline de alta densidad de la **primera interfaz visible** según el filtro activo, ideal para anclar en una esquina del monitor.
 
 8. **Pausa y Exploración de Historial (*Time-Freeze & Crosshair* de IRIX PCP — Tecla `Espacio`):**
-   - Congela el gráfico mediante un snapshot. Al mover el mouse sobre el área de trazado (en modo completo), se despliega una línea vertical de mira (*crosshair*) con un tooltip que muestra el tiempo transcurrido (`Hace 84s`), la velocidad exacta en bits/s y el porcentaje de ocupación en ese segundo.
+   - Congela el gráfico y el cajón de procesos mediante un snapshot (si abrís el cajón estando ya en pausa, consulta sockets actuales y lo indica con `[actuales, post-pausa]`). Al mover el mouse sobre el área de trazado (en modo completo), se despliega una línea vertical de mira (*crosshair*) con un tooltip que muestra el tiempo transcurrido respecto de la última muestra congelada (`Hace 84s`), la velocidad formateada (`bps`/`Kbps`/`Mbps`/`Gbps`) y el porcentaje de ocupación (contra el techo PHY/Goodput de ese instante en esos modos, o contra la escala fija/auto-escala activa).
 
-9. **Escala Logarítmica Opcional (BSD `bmon` / `systat` — Tecla `L`):**
-   - Mapeo matemático $\log_{10}$ (piso 1 Kbps) con marcas de red de 1 Kbps a 1 Gbps en estilo clásico (y 10 Kbps, 1 Mbps y 100 Mbps por mitad en estilo `wmnet`), permitiendo visualizar simultáneamente micro-tráfico (SSH, DNS, pings) junto a descargas masivas.
+9. **Escala Logarítmica Opcional (estilo `iftop` — Tecla `L`):**
+   - Mapeo matemático $\log_{10}$ (piso 1 Kbps) con marcas de red de 1 Kbps a 1 Gbps en estilo clásico (y en estilo `wmnet`, `10 Kbps`, `1 Mbps` y `100 Mbps` por mitad cuando hay margen vertical suficiente sin pisar la línea central del 100%, por lo que `100 Mbps` aparece por encima de ~1,48 Gbps en altura estándar), permitiendo visualizar simultáneamente micro-tráfico (SSH, DNS, pings) junto a descargas masivas.
 
 10. **Cajón de Procesos y Conexiones Activas (Windows Resource Monitor `resmon` — Tecla `P`):**
-    - Panel inferior desplegable que consulta sockets activos (`ss -tupn`, mapeados por interfaz vía `ip`), ordenándolos por `ESTAB` y cola activa (`Recv-Q + Send-Q`) y filtrándolos por interfaz cuando hay una sola tarjeta visible.
+    - Panel inferior desplegable que consulta sockets activos en segundo plano (`ss -tupn`, mapeados por interfaz vía `ip`), ordenándolos por `ESTAB` y cola activa (`Recv-Q + Send-Q`) y filtrándolos por interfaz cuando hay una sola tarjeta visible.
 
 ---
 
@@ -73,15 +83,16 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
 | **`M` / `D`** | Alternar modo **Mini-Desklet compacto** flotante (*Always-on-Top*, primera interfaz visible) |
 | **`P`** | Mostrar u ocultar el **cajón de procesos y sockets activos** (`ss -tupn`, deshabilitado en `--minimal`) |
 | **Doble Clic en un Gráfico** | Aislar **únicamente ese gráfico** achicando la ventana (o restaurar todas las interfaces) |
-| **Clic Izquierdo en Eje Y** | Abrir el selector interactivo de escala del 100% (admite escritura manual de Mbps $\ge 0.1$ + `Enter`) |
+| **Clic Izquierdo en Eje Y** | Abrir el selector interactivo de escala del 100% (admite escritura manual de $0.1$ a $10\,000\,000$ Mbps + `Enter`) |
 | **Rueda del Mouse en Eje Y** | Subir / bajar instantáneamente entre escalas predefinidas |
 | **Clic Derecho en Eje Y** | Ciclar rápidamente al siguiente preset de escala |
 | **`U`** | Ciclar modos de escala del eje Y |
-| **`H`** | Mostrar u ocultar la curva de ocupación total Half-Duplex ($\text{RX} + \text{TX}$, solo estilo Clásico; Wi-Fi y Ethernet half-duplex) |
+| **`H`** | Mostrar u ocultar la curva de ocupación total Half-Duplex ($\text{RX} + \text{TX}$, solo estilo Clásico; Wi-Fi, túneles sobre Wi-Fi y Ethernet half-duplex) |
 | **`T`** | Alternar tema: **Oscuro Moderno** $\leftrightarrow$ **Clásico Claro** |
 | **`A`** | Mostrar todas las interfaces activas apiladas |
 | **`I`** | Incluir u ocultar interfaces desconectadas (`DOWN`) |
 | **`1` / `2` / `3` / `4`** | Ver únicamente la interfaz `#1` (ej. `wlp3s0`), `#2`, `#3` o `#4` |
+| **Rueda / `↑` `↓` / `RePág` `AvPág`** | Desplazar verticalmente las tarjetas cuando hay más interfaces que el alto de pantalla |
 | **`Q` / `Esc`** | Cerrar el menú de escala si está abierto, o salir de la aplicación |
 
 ---
@@ -96,11 +107,11 @@ pnet [OPCIONES] [INTERFAZ]
 | Opción / Argumento | Descripción |
 | :--- | :--- |
 | `[INTERFAZ]` | Opcional: iniciar mostrando únicamente esa interfaz (ej. `wlp3s0`, `enp0s31f6`) |
-| `--minimal` | Iniciar en modo minimalista puro (sin LEDs, peak hold ni cajones) |
-| `-a`, `--all` | Mostrar todas las interfaces de red (incluyendo inactivas `DOWN`) |
+| `--minimal` | Iniciar en modo minimalista puro (sin LEDs, peak hold, cajón de procesos, alerta de saturación ni crosshair) |
+| `-a`, `--all` | Mostrar todas las interfaces detectadas, incluyendo inactivas `DOWN` (excluye siempre `lo`, `veth*`, `br-*` y `docker*`) |
 | `-i`, `--isp <MBPS>` | Fijar el 100% de la escala al ancho de banda ISP en Mbps (ej. `--isp 300`) |
 | `-c`, `--classic`, `--light` | Iniciar con el tema claro clásico |
-| `-g`, `--goodput` | Fijar el 100% al Goodput efectivo CSMA/CA (65% PHY en Wi-Fi) |
+| `-g`, `--goodput` | Fijar el 100% al Goodput estimado CSMA/CA (65% PHY en Wi-Fi) |
 | `-z`, `--autoscale` | Iniciar en modo Auto-Escala dinámica |
 | `-o`, `--opuesto`, `--wmnet` | Iniciar con gráfico simétrico opuesto |
 | `-l`, `--log` | Iniciar con escala logarítmica ($\log_{10}$) |
@@ -141,6 +152,7 @@ pnet --classic --all
 
 ### Requisitos
 * **Sistema:** Linux con servidor X11 o XWayland.
+* **Compilación:** Rust `1.88` o superior (`rust-version = "1.88"`).
 * **Fuente TrueType monoespaciada:** Requerida para renderizar texto (`DejaVu Sans Mono`, `Liberation Mono` o cualquier fuente devuelta por `fc-match monospace`). Si no hay ninguna instalada, la ventana abre pero sin texto.
 * **Opcionales en tiempo de ejecución:**
   * `iw` (para consultar el bitrate PHY negociado en interfaces Wi-Fi vía `nl80211`).
@@ -151,12 +163,13 @@ pnet --classic --all
 cargo build --release
 ```
 
-Esto genera dos binarios nativos optimizados (`lto`, `strip`, `panic = "abort"`, ~1,0 MB cada uno) en `target/release/`:
+Esto genera dos binarios nativos optimizados (`lto`, `strip`, `panic = "abort"`, ~1,2 MB cada uno) en `target/release/`:
 * `target/release/pulse-net`
 * `target/release/pnet`
 
-Para instalarlos en `~/.local/bin/` junto con los alias minimalistas:
+Para instalarlos en `~/.local/bin/` junto con los alias minimalistas (asegurate de que `~/.local/bin` esté en el `PATH` de tu sesión gráfica para que el lanzador `.desktop` arranque correctamente):
 ```bash
+mkdir -p ~/.local/bin
 install -m 755 target/release/pulse-net target/release/pnet ~/.local/bin/
 ln -sf ~/.local/bin/pulse-net ~/.local/bin/pulse-net-minimal
 ln -sf ~/.local/bin/pulse-net ~/.local/bin/pnet-min
@@ -177,7 +190,18 @@ ln -sf ~/.local/bin/pulse-net ~/.local/bin/pnet-min
 
 ## Documentación Técnica Adicional
 
-* [`docs/MULTI_OS_NETWORK_MONITORS.md`](docs/MULTI_OS_NETWORK_MONITORS.md): **Monitores Gráficos de Red en Sistemas Operativos Clásicos y Modernos** (Solaris `kstat`/`nicstat`, BSD `wmnet`/`bmon`, NeXTSTEP/macOS AppIcons, OS/2 Warp `PULSE.EXE`, BeOS Replicants, SGI IRIX `pmchart`, Windows NT a 11 y las 12 ideas de ingeniería de `pulse-net`).
+* [`CHANGELOG.md`](CHANGELOG.md): Registro cronológico de cambios, correcciones y mejoras de `pulse-net`.
+* [`TODO.md`](TODO.md): Lista de tareas pendientes, optimizaciones y hoja de ruta del proyecto.
+* [`docs/MULTI_OS_NETWORK_MONITORS.md`](docs/MULTI_OS_NETWORK_MONITORS.md): **Monitores Gráficos de Red en Sistemas Operativos Clásicos y Modernos** (Solaris `kstat`/`nicstat`, BSD/X11 `wmnet`/`iftop`, NeXTSTEP/macOS AppIcons, OS/2 Warp `PULSE.EXE`, BeOS Replicants, SGI IRIX `pmchart`, Windows NT a 11 y las 12 ideas de ingeniería de `pulse-net`).
 * [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): Arquitectura interna del pipeline 2D puro en CPU (`tiny-skia` + `x11rb`) y transferencia franjeada X11.
 * [`docs/NETWORK_MODEL.md`](docs/NETWORK_MODEL.md): Modelo físico de red: Escala fija (`Unscaled`), Full-Duplex vs. Half-Duplex CSMA/CA y telemetría `nl80211`.
 * [`docs/BENCHMARKS_AND_COMPARISON.md`](docs/BENCHMARKS_AND_COMPARISON.md): Comparativa de consumo de memoria RAM y CPU frente a Sniffnet, Netdata, Grafana y scripts Python.
+
+---
+
+## Licencia
+
+Licenciado bajo cualquiera de las siguientes opciones, a tu elección:
+
+* **Licencia MIT** ([`LICENSE-MIT`](LICENSE-MIT))
+* **Licencia Apache, Versión 2.0** ([`LICENSE-APACHE`](LICENSE-APACHE))

@@ -1,6 +1,6 @@
 # Arquitectura Interna de `pulse-net` (`pnet`) — Suite Pulse
 
-Este documento describe las decisiones de diseño e ingeniería tomadas en `pulse-net` para lograr un consumo de memoria y CPU un orden de magnitud menor que los monitores gráficos convencionales.
+Este documento describe las decisiones de diseño e ingeniería tomadas en `pulse-net` para lograr un consumo de **memoria RAM mucho menor** que los monitores gráficos basados en GPU 3D o web (hasta un orden de magnitud menos frente a herramientas como Sniffnet, Netdata o Grafana, manteniendo un uso moderado de CPU).
 
 ---
 
@@ -15,14 +15,15 @@ La mayoría de los frameworks GUI modernos en Rust (`iced`, `egui`/`eframe`, `be
 
 ```mermaid
 flowchart LR
-    A["/proc/net/dev (Kernel RAM)"] -->|Cada 1s| B["NetworkCollector (src/collector.rs)"]
-    C["sysfs + iw nl80211"] -->|Cada 3s| B
-    B -->|VecDeque 301 muestras| D["PulseNetRenderer (src/renderer.rs)"]
+    A["/proc/net/dev + sysfs (hilo principal)"] -->|1s / 3s| B["NetworkCollector (src/collector.rs)"]
+    C["iw (consultas paralelas por placa, timeout 2s c/u)"] -->|Cada 3s| B
+    P["ip + ss (hilo async, timeout 2s por comando, solo P)"] -->|Cada 2s| B
+    B -->|VecDeque 301 muestras con timestamp| D["PulseNetRenderer (src/renderer.rs)"]
     D -->|tiny-skia + ab_glyph| E["Buffer BGRA en RAM"]
     E -->|PutImage por franjas| F["Ventana X11 / XWayland"]
 ```
 
-* **`tiny-skia` (`no-default-features`, con `simd`):** Rasterizador vectorial 2D de alta velocidad con instrucciones SIMD en CPU (SSE2 por defecto en `x86_64`). Dibuja polígonos con antialiasing (el área verde de RX y el área ámbar Half-Duplex) y trazos punteados en **~8–9 milisegundos por cuadro** (≈8.6 ms medido a 1 Hz).
+* **`tiny-skia` (`no-default-features`, con `simd`):** Rasterizador vectorial 2D de alta velocidad con instrucciones SIMD en CPU (SSE2 por defecto en `x86_64`). Dibuja polígonos con antialiasing (el área verde de RX y el área ámbar Half-Duplex) y trazos punteados; el cuadro completo —geometría + texto con `ab_glyph` + conversión BGRA— toma **~7–12 ms por cuadro** en ventana estándar (`880×251 px`, variando según hardware y complejidad de las curvas, y escalando con la resolución; ~25 ms a `1920×1020`, con cerca de la mitad del tiempo en rasterizado de texto).
 * **`ab_glyph`:** Rasterizador directo de glifos TrueType (`DejaVu Sans Mono`, `Liberation Mono` o la fuente resuelta vía `fc-match monospace`) sobre el buffer de píxeles sin depender de `Pango`, `Cairo` ni `HarfBuzz`.
 * **`x11rb`:** Cliente puro en Rust del protocolo X11 sin librerías C intermedias.
 
@@ -30,9 +31,9 @@ flowchart LR
 
 ## 2. Transferencia Franjeada (`present_buffer_chunked`)
 
-En el protocolo X11, una solicitud `PutImage` tiene un límite máximo de longitud (`max-request-length`, típicamente 256 KB sin extensión BigRequests). Si una ventana se redimensiona a pantalla completa (por ejemplo `1920x1080`, que son ~8 MB por cuadro), un `PutImage` monolítico fallaría con error `BadLength`.
+En el protocolo X11 core, una solicitud `PutImage` está acotada por `max-request-length` (típicamente 256 KB sin la extensión `BIG-REQUESTS`; aunque `x11rb` negocia `BIG-REQUESTS` si el servidor la soporta, exceder el límite máximo del servidor provoca un fallo local `MaximumRequestLengthExceeded`).
 
-En [`src/main.rs`](../src/main.rs), la función `present_buffer_chunked` divide automáticamente el framebuffer en franjas horizontales de hasta 64 KB, garantizando compatibilidad con cualquier resolución o redimensionamiento.
+En [`src/main.rs`](../src/main.rs), la función `present_buffer_chunked` divide automáticamente el framebuffer BGRA (4 bytes/píxel en servidores X11 de profundidad 24/32 bits) en franjas horizontales de hasta 64 KB (y subdivide en bloques horizontales si el ancho supera `16.384 px`, acotando coordenadas a `i16::MAX`), garantizando compatibilidad con cualquier servidor X11 y evitando picos de buffer al redimensionar la ventana. Además, la ventana acota su altura al alto de pantalla (`<= u16::MAX`) y actualiza dinámicamente `WM_NORMAL_HINTS` (`420×251 px` en modo normal, `420×349 px` con cajón de procesos y `270×125 px` en Mini-Desklet).
 
 ---
 
@@ -41,8 +42,8 @@ En [`src/main.rs`](../src/main.rs), la función `present_buffer_chunked` divide 
 | Archivo | Responsabilidad |
 | :--- | :--- |
 | [`Cargo.toml`](../Cargo.toml) | Configuración de dependencias mínimas, binarios `pulse-net` y `pnet`, y perfil `release` con `lto = true`, `strip = true` y `panic = "abort"`. |
-| [`src/main.rs`](../src/main.rs) | Parseo de CLI, detección multi-call (`pulse-net`, `pnet`, `*-minimal`), creación de ventana X11, bucle de eventos (polling cada 30 ms, muestreo cada 1 s) y atajos de teclado por KeySym. |
+| [`src/main.rs`](../src/main.rs) | Parseo de CLI, detección multi-call (`pulse-net`, `pnet`, `pnet-min`, `*-minimal`), creación de ventana X11 (`WM_NORMAL_HINTS` dinámico, `_NET_WM_ICON`, `WM_CLASS`), bucle de eventos (polling cada 30 ms, muestreo cada 1 s) y atajos de teclado por KeySym con soporte multi-layout XKB. |
 | [`src/bin/pnet.rs`](../src/bin/pnet.rs) | Entrypoint directo para el alias de comando ultracorto `pnet`. |
 | [`src/icon.rs`](../src/icon.rs) | Datos de ícono ARGB32 (32×32 y 48×48) embebidos para `_NET_WM_ICON`. |
-| [`src/collector.rs`](../src/collector.rs) | Lectura directa de `/proc/net/dev` (1 Hz) y `sysfs`, más consultas periódicas vía `iw` (Wi-Fi), `ip` (mapeo IP→interfaz) y `ss` (cajón de sockets). |
-| [`src/renderer.rs`](../src/renderer.rs) | Motor de dibujo `PulseNetRenderer` (`growright`, grilla porcentual fija, área RX verde, línea TX azul, estilo `wmnet`, curva Half-Duplex y tabla `Máx/Prom/Actual`). |
+| [`src/collector.rs`](../src/collector.rs) | Lectura directa de `/proc/net/dev` (1 Hz) y `sysfs`, promedios ponderados por $\Delta t_i$, consultas `iw` independientes por placa Wi-Fi con timeout de `2 s` y correlación temporal, e hilo dedicado para `ip`/`ss` (timeout `2 s` por comando, con número de generación para descartar respuestas obsoletas). |
+| [`src/renderer.rs`](../src/renderer.rs) | Motor de dibujo `PulseNetRenderer` (`growright` sobre eje X de tiempo real de 300 s, grilla porcentual fija, área RX verde, línea TX azul, estilo `wmnet`, curva Half-Duplex, crosshair histórico y tabla `Máx/Prom/Actual`). |

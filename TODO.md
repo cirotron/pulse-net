@@ -1,0 +1,25 @@
+# TODO & Hoja de Ruta — `pulse-net` (`pnet`)
+
+Lista de tareas pendientes, mejoras técnicas y optimizaciones futuras para **Pulse-Net** (Suite Pulse).
+
+---
+
+## Corto plazo (Calidad y rendimiento)
+
+- [ ] **Re-medir consumo de CPU y tiempo de cuadro en `--release`:** Volver a medir RSS, CPU promedio y ms/cuadro con los hilos async separados, el diff visual mínimo y el cajón de procesos abierto vs. cerrado, y documentar hardware/versiones exactas en [`docs/BENCHMARKS_AND_COMPARISON.md`](docs/BENCHMARKS_AND_COMPARISON.md).
+- [ ] **Cache de rasterizado de texto (`ab_glyph`):** Cerca de la mitad del tiempo por cuadro (en `~7–12 ms` en ventana estándar) se va en rasterizar glifos; un caché simple de bitmaps por `(GlyphId, tamaño)` reduciría notablemente el uso de CPU.
+- [ ] **Validación real en Wi-Fi AP/hotspot:** Verificar en hardware real con `hostapd` / hotspot de NetworkManager el comportamiento de `operstate` e `iw dev <iface> link` junto a `iw dev <iface> station dump`.
+
+## Mediano plazo (Usabilidad y modelo de red)
+
+- [ ] **Persistencia opcional de preferencias:** Guardar/cargar última escala ISP, tema (`Dark`/`Light`), estilo (`Clásico`/`wmnet`) y escala (`Lineal`/`Log`) en `~/.config/pulse-net/config.toml` (sin sumar dependencias pesadas).
+- [ ] **Ponderación asimétrica opcional en Half-Duplex Wi-Fi:** Evaluar mostrar o calcular la utilización agregada ponderada $\frac{\text{RX}}{\text{RX}_{\text{PHY}}} + \frac{\text{TX}}{\text{TX}_{\text{PHY}}}$ cuando `tx bitrate` y `rx bitrate` difieren significativamente.
+- [ ] **Exportación rápida de snapshot:** Atajo para guardar el cuadro congelado actual en PNG (o los últimos 5 minutos en CSV) sin dependencias externas.
+- [ ] **Tests de integración en CI local:** Añadir script/target de pruebas automatizadas con `cargo test` y verificación de `desktop-file-validate assets/pulse-net.desktop`.
+
+## Largo plazo (Plataforma y ecosistema Suite Pulse)
+
+- [ ] **Soporte Wayland nativo (opcional):** Evaluar backend nativo `wayland-client` + `wl_shm` además de X11/XWayland, manteniendo la política de cero GPU 3D.
+- [ ] **Soporte de profundidades X11 distintas de 24/32 bpp:** Detectar el formato de píxel del visual X11 en lugar de asumir siempre 4 bytes/píxel en `present_buffer_chunked`.
+- [ ] **Telemetría `nl80211` vía netlink puro:** Reemplazar el subproceso `iw` por consultas directas por socket `AF_NETLINK` (`nl80211`) para eliminar la dependencia externa de `iw`.
+- [ ] **Licencia formal (`LICENSE`):** Definir y agregar el archivo de licencia del repositorio (ej. MIT o Apache-2.0) unificado para toda la Suite Pulse.
