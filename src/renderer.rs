@@ -1451,18 +1451,28 @@ impl PulseNetRenderer {
                     2.0,
                     false,
                 );
-                let rx_lbl_y = if py_rx_peak - 10.0 < plot_top {
-                    (py_rx_peak + 2.0).min(plot_bottom - 10.0)
+                let peak_bg = Color::from_rgba(
+                    pal.plot_bg.red(),
+                    pal.plot_bg.green(),
+                    pal.plot_bg.blue(),
+                    0.84,
+                )
+                .unwrap_or(pal.plot_bg);
+                let rx_lbl = format!("▲ Peak {}", short_bps(iface.rx_peak_hold_bps));
+                let rx_lbl_w = self.measure_text(&rx_lbl, 9.5);
+                let rx_lbl_y = if py_rx_peak - 11.0 < plot_top {
+                    (py_rx_peak + 2.0).min(plot_bottom - 11.0)
                 } else {
-                    py_rx_peak - 9.0
+                    py_rx_peak - 10.0
                 };
-                self.draw_text(
-                    &format!("▲ Peak {}", short_bps(iface.rx_peak_hold_bps)),
-                    plot_right - 68.0,
-                    rx_lbl_y,
-                    9.5,
-                    pal.rx_text,
+                self.fill_rect(
+                    plot_right - 70.0,
+                    rx_lbl_y - 1.0,
+                    (rx_lbl_w + 4.0).min(70.0),
+                    11.0,
+                    peak_bg,
                 );
+                self.draw_text(&rx_lbl, plot_right - 68.0, rx_lbl_y, 9.5, pal.rx_text);
             }
 
             if !is_minimal && iface.tx_peak_hold_bps > 1000.0 {
@@ -1483,18 +1493,28 @@ impl PulseNetRenderer {
                     2.0,
                     false,
                 );
-                let tx_lbl_y = if py_tx_peak - 10.0 < plot_top {
-                    (py_tx_peak + 2.0).min(plot_bottom - 10.0)
+                let peak_bg = Color::from_rgba(
+                    pal.plot_bg.red(),
+                    pal.plot_bg.green(),
+                    pal.plot_bg.blue(),
+                    0.84,
+                )
+                .unwrap_or(pal.plot_bg);
+                let tx_lbl = format!("▲ Peak {}", short_bps(iface.tx_peak_hold_bps));
+                let tx_lbl_w = self.measure_text(&tx_lbl, 9.5);
+                let tx_lbl_y = if py_tx_peak - 11.0 < plot_top {
+                    (py_tx_peak + 2.0).min(plot_bottom - 11.0)
                 } else {
-                    py_tx_peak - 9.0
+                    py_tx_peak - 10.0
                 };
-                self.draw_text(
-                    &format!("▲ Peak {}", short_bps(iface.tx_peak_hold_bps)),
-                    plot_right - 143.0,
-                    tx_lbl_y,
-                    9.5,
-                    pal.tx_text,
+                self.fill_rect(
+                    plot_right - 145.0,
+                    tx_lbl_y - 1.0,
+                    (tx_lbl_w + 4.0).min(70.0),
+                    11.0,
+                    peak_bg,
                 );
+                self.draw_text(&tx_lbl, plot_right - 143.0, tx_lbl_y, 9.5, pal.tx_text);
             }
         }
 
