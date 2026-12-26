@@ -966,7 +966,12 @@ impl PulseNetRenderer {
             } else {
                 "-".to_string()
             };
-            format!(" | SSID: {} ({}, PHY {})", iface.ssid, sig, phy)
+            let ssid_disp = if iface.ssid.is_empty() {
+                "-"
+            } else {
+                &iface.ssid
+            };
+            format!(" | SSID: {} ({}, PHY {})", ssid_disp, sig, phy)
         } else {
             String::new()
         };
@@ -2497,11 +2502,11 @@ fn format_process_row(proc: &ProcessNetInfo, max_chars: usize) -> String {
 }
 
 fn short_bps(bps: f64) -> String {
-    if bps >= 1_000_000_000.0 {
+    if bps >= 999_950_000.0 {
         format!("{:.1}G", bps / 1_000_000_000.0)
-    } else if bps >= 1_000_000.0 {
+    } else if bps >= 999_500.0 {
         format!("{:.1}M", bps / 1_000_000.0)
-    } else if bps >= 1_000.0 {
+    } else if bps >= 999.5 {
         format!("{:.0}K", bps / 1_000.0)
     } else {
         format!("{:.0}b", bps)
@@ -2721,6 +2726,9 @@ mod tests {
         assert_eq!(truncate_str("ñññññ", 3), "ññ…");
         assert_eq!(truncate_str("🚀📶🔥⚡", 2), "🚀…");
         assert_eq!(truncate_str("hola", 0), "");
+        assert_eq!(short_bps(999_960_000.0), "1.0G");
+        assert_eq!(short_bps(999_600.0), "1.0M");
+        assert_eq!(short_bps(999.6), "1K");
     }
 
     #[test]

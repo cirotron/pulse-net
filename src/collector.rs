@@ -1970,11 +1970,11 @@ fn resolve_local_ifaces(local: &str, ip_to_ifaces: &BTreeMap<String, Vec<String>
 }
 
 pub fn format_bps(bps: f64) -> String {
-    if bps >= 1_000_000_000.0 {
+    if bps >= 999_995_000.0 {
         format!("{:.2} Gbps", bps / 1_000_000_000.0)
-    } else if bps >= 1_000_000.0 {
+    } else if bps >= 999_950.0 {
         format!("{:.2} Mbps", bps / 1_000_000.0)
-    } else if bps >= 1_000.0 {
+    } else if bps >= 999.5 {
         format!("{:.1} Kbps", bps / 1_000.0)
     } else {
         format!("{:.0} bps", bps)
@@ -3211,5 +3211,10 @@ mod tests {
             Some(DuplexMode::HalfDuplexWifi),
             "Debe heredar únicamente el dúplex de la ruta por defecto física"
         );
+
+        // 7. Promoción de unidades sin "1000.00 Mbps" / "1000.0 Kbps" en bordes de redondeo
+        assert_eq!(format_bps(999_996_000.0), "1.00 Gbps");
+        assert_eq!(format_bps(999_960.0), "1.00 Mbps");
+        assert_eq!(format_bps(999.6), "1.0 Kbps");
     }
 }

@@ -13,8 +13,8 @@ Creado por **Tobias Oetiker** y Dave Rand en 1995 para supervisar enlaces de tel
 ```mermaid
 flowchart LR
     A["Muestra t-1"] -->|growright: desplazamiento izquierda| B["Gráfico MRTG"]
-    C["Tráfico Entrante (In / RX)"] -->|Área Verde Rellena #00eb0c| B
-    D["Tráfico Saliente (Out / TX)"] -->|Línea Azul #1000ff| B
+    C["Tráfico Entrante (In / RX)"] -->|Área Verde Rellena #00cc00| B
+    D["Tráfico Saliente (Out / TX)"] -->|Línea Azul #0000ff| B
     E["Directiva Unscaled: dwmy"] -->|Tope Fijo = MaxBytes| B
     B --> F["Tabla Resumen: Máx / Prom / Actual"]
 ```
@@ -25,8 +25,8 @@ MRTG introdujo la directiva crítica `Unscaled: dwmy` (day, week, month, year) b
 * **La solución `Unscaled`:** El tope superior del gráfico ($100\%$) se fija permanentemente a la capacidad máxima física o contratada del enlace (`MaxBytes`). La altura visual de las curvas representa directamente la **proporción real de saturación del medio**.
 
 #### 1.2. El Código de Colores Universal
-* **Verde (`GREEN#00eb0c`) en Área Sólida:** Tráfico de entrada (*Inbound / RX*). Representa el consumo de bajada, típicamente la mayor carga en entornos de usuario final.
-* **Azul (`BLUE#1000ff`) en Línea de Contorno (o silueta sólida):** Tráfico de salida (*Outbound / TX*). Permite ver con claridad la subida superpuesta sobre el área verde sin oscurecerla.
+* **Verde (`#00cc00` por defecto en MRTG; `#00eb0c` en ejemplos del manual) en Área Sólida:** Tráfico de entrada (*Inbound / RX*). Representa el consumo de bajada, típicamente la mayor carga en entornos de usuario final.
+* **Azul (`#0000ff` por defecto en MRTG; `#1000ff` en ejemplos del manual) en Línea de Contorno (o silueta sólida):** Tráfico de salida (*Outbound / TX*). Permite ver con claridad la subida superpuesta sobre el área verde sin oscurecerla.
 * **Tabla `Máx / Prom / Actual`:** Ubicada al pie del gráfico, desglosando métricas en bits por segundo o bytes por segundo para evaluar picos transitorios frente a la media sostenida.
 
 ---

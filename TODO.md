@@ -14,7 +14,8 @@ Lista de tareas pendientes, mejoras técnicas y optimizaciones futuras para **Pu
 
 - [ ] **Persistencia opcional de preferencias:** Guardar/cargar última escala ISP, tema (`Dark`/`Light`), estilo (`Clásico`/`wmnet`) y escala (`Lineal`/`Log`) en `~/.config/pulse-net/config.toml` (sin sumar dependencias pesadas).
 - [ ] **Ponderación asimétrica opcional en Half-Duplex Wi-Fi:** Evaluar mostrar o calcular la utilización agregada ponderada $\frac{\text{RX}}{\text{RX}_{\text{PHY}}} + \frac{\text{TX}}{\text{TX}_{\text{PHY}}}$ cuando `tx bitrate` y `rx bitrate` difieren significativamente.
-- [x] **Exportación rápida de snapshot PNG:** Implementada con `S`/`F12` y menú contextual (`tiny-skia` `png-format` en segundo plano). Pendiente: exportación de los últimos 5 minutos a **CSV**.
+- [x] **Exportación rápida de snapshot PNG:** Implementada con `S`/`F12` y menú contextual (`tiny-skia` `png-format` en segundo plano).
+- [ ] **Exportación de historial a CSV:** Atajo o acción para exportar los últimos 5 minutos de muestras en CSV sin dependencias externas.
 - [x] **CI completo (`fmt`, `clippy`, `test`, `MSRV 1.88` y `.desktop`):** Automatizado en [`.github/workflows/ci.yml`](.github/workflows/ci.yml) incluyendo `cargo fmt --check`, `desktop-file-validate assets/pulse-net.desktop` y verificación de Rust `1.88.0`.
 
 ## Largo plazo (Plataforma y ecosistema Suite Pulse)

@@ -2,7 +2,7 @@ mod collector;
 mod icon;
 mod renderer;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -13,6 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use x11rb::connection::Connection;
+use x11rb::protocol::randr::ConnectionExt as RandrConnectionExt;
 use x11rb::protocol::xkb::{self, ConnectionExt as XkbConnectionExt};
 use x11rb::protocol::xproto::{
     AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt, CreateWindowAux, EventMask,
@@ -82,7 +83,7 @@ ATAJOS DE TECLADO EN LA VENTANA:
     T                  Alternar tema: Oscuro Moderno <-> Claro Clásico
     A                  Mostrar todas las interfaces activas apiladas (y ocultar inactivas DOWN)
     I                  Incluir / ocultar interfaces desconectadas (DOWN)
-    S / F12            Guardar captura de la ventana en PNG (~/Imágenes o ~/Pictures)
+    S / F12            Guardar captura de la ventana en PNG ($XDG_PICTURES_DIR, ~/Imágenes o ~/Pictures)
     ↑ / ↓ / RePág/AvPág Desplazar verticalmente las tarjetas cuando hay más que el alto de pantalla
     1, 2, 3, 4         Ver únicamente la interfaz #1, #2, #3 o #4
     Q / Esc            Salir (o cerrar menú abierto)"
@@ -132,8 +133,25 @@ fn resize_window_to_fit<C: Connection>(
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<String> = env::args().skip(1).collect();
-    let prog_name = env::args().next().unwrap_or_default();
+    let mut raw_args = env::args_os();
+    let prog_name = raw_args
+        .next()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut args: Vec<String> = Vec::new();
+    for arg in raw_args {
+        match arg.into_string() {
+            Ok(s) => args.push(s),
+            Err(bad) => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "Error: argumento no UTF-8 inválido '{}' (usá --help para ver las opciones).",
+                    bad.to_string_lossy()
+                );
+                process::exit(1);
+            }
+        }
+    }
     let mut is_minimal_mode = prog_name.ends_with("minimal")
         || prog_name.ends_with("pnet-min")
         || prog_name.ends_with("mrtg-minimal");
@@ -241,12 +259,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let initial_graphs =
         count_visible_interfaces(&collector.interfaces, &filter_mode, show_inactive);
 
-    let (conn, screen_num) = x11rb::connect(None)?;
+    let (conn, screen_num) = match x11rb::connect(None) {
+        Ok(pair) => pair,
+        Err(e) => {
+            let _ = writeln!(
+                std::io::stderr(),
+                "Error: no se pudo conectar al servidor X11 ({}). pulse-net requiere una sesión gráfica X11 o XWayland con DISPLAY configurado.",
+                e
+            );
+            process::exit(1);
+        }
+    };
     let screen = &conn.setup().roots[screen_num];
     let win_id: Window = conn.generate_id()?;
     let gc_id: Gcontext = conn.generate_id()?;
 
-    let max_win_h: u32 = (screen.height_in_pixels as u32)
+    let monitor_h = query_monitor_height(&conn, screen.root, screen.height_in_pixels);
+    let max_win_h: u32 = (monitor_h as u32)
         .saturating_sub(60)
         .max(260)
         .min(u16::MAX as u32);
@@ -266,6 +295,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             EventMask::EXPOSURE
                 | EventMask::STRUCTURE_NOTIFY
                 | EventMask::KEY_PRESS
+                | EventMask::KEY_RELEASE
+                | EventMask::FOCUS_CHANGE
                 | EventMask::BUTTON_PRESS
                 | EventMask::POINTER_MOTION
                 | EventMask::LEAVE_WINDOW,
@@ -377,7 +408,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut frozen_processes: Option<(Vec<ProcessNetInfo>, ProcessQueryStatus, bool)> = None;
     let mut refresh_frozen_procs_once = false;
     let mut scroll_offset: usize = 0;
+    let mut pressed_keys: HashSet<u8> = HashSet::new();
     let mut keymap = KeyboardMap::from_conn(&conn)?;
+    if let Ok(c) = conn.xkb_per_client_flags(
+        u16::from(xkb::ID::USE_CORE_KBD),
+        xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT,
+        xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT,
+        xkb::BoolCtrl::default(),
+        xkb::BoolCtrl::default(),
+        xkb::BoolCtrl::default(),
+    ) {
+        let _ = c.reply();
+    }
     let xkb_map_events = xkb::EventType::NEW_KEYBOARD_NOTIFY | xkb::EventType::MAP_NOTIFY;
     if let Ok(c) = conn.xkb_select_events(
         u16::from(xkb::ID::USE_CORE_KBD),
@@ -764,7 +806,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         _ => {}
                     }
                 }
+                Event::KeyRelease(ev) => {
+                    pressed_keys.remove(&ev.detail);
+                }
+                Event::FocusOut(_) => {
+                    pressed_keys.clear();
+                }
                 Event::KeyPress(ev) => {
+                    let is_repeat = !pressed_keys.insert(ev.detail);
                     let key_state = u16::from(ev.state);
                     // Ignorar combinaciones con Ctrl (0x04), Alt/Mod1 (0x08) o Super/Mod4 (0x40)
                     if key_state & (0x0004 | 0x0008 | 0x0040) != 0 {
@@ -772,12 +821,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     let sym = keymap.keysym(ev.detail, key_state);
 
-                    if context_menu.is_open && matches!(sym, XK_ESCAPE | XK_LOWER_Q | XK_UPPER_Q) {
-                        context_menu.is_open = false;
-                        needs_redraw = true;
-                        continue;
-                    }
-
+                    // En el selector de escala abierto, permitir dígitos/punto antes de filtrar AltGr (Mod5)
                     if popup.is_open {
                         if let Some(digit) = keymap.digit_or_dot(ev.detail, key_state) {
                             let duplicate_dot = digit == '.' && popup.custom_input.contains('.');
@@ -787,6 +831,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             }
                             continue;
                         }
+                    }
+
+                    // Ignorar AltGr (Mod5, 0x80) en atajos para evitar que ej. AltGr+Q ('@') cierre la app
+                    if key_state & 0x0080 != 0 {
+                        continue;
+                    }
+
+                    if context_menu.is_open && matches!(sym, XK_ESCAPE | XK_LOWER_Q | XK_UPPER_Q) {
+                        context_menu.is_open = false;
+                        needs_redraw = true;
+                        continue;
+                    }
+
+                    if popup.is_open {
                         match sym {
                             XK_BACKSPACE => {
                                 popup.custom_input.pop();
@@ -794,6 +852,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 continue;
                             }
                             XK_RETURN | XK_KP_ENTER => {
+                                if is_repeat {
+                                    continue;
+                                }
                                 let trimmed = popup.custom_input.trim();
                                 if trimmed.is_empty() {
                                     popup.is_open = false;
@@ -820,6 +881,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             }
                             _ => {}
                         }
+                    }
+
+                    // Ignorar autorrepetición del teclado en atajos de captura y alternancia de modo
+                    // (se permite repetición únicamente en flechas / RePág / AvPág de scroll).
+                    let is_scroll_key = matches!(sym, XK_UP | XK_PAGE_UP | XK_DOWN | XK_PAGE_DOWN);
+                    if is_repeat && !is_scroll_key {
+                        continue;
+                    }
+
+                    if context_menu.is_open {
+                        context_menu.is_open = false;
+                        needs_redraw = true;
                     }
 
                     match sym {
@@ -1666,6 +1739,26 @@ fn local_timestamp_slug() -> String {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     format!("{}", secs)
+}
+
+fn query_monitor_height<C: Connection>(conn: &C, root: Window, fallback_h: u16) -> u16 {
+    if let Ok(cookie) = conn.randr_get_monitors(root, true) {
+        if let Ok(reply) = cookie.reply() {
+            if let Some(primary) = reply.monitors.iter().find(|m| m.primary && m.height > 0) {
+                return primary.height;
+            }
+            if let Some(min_h) = reply
+                .monitors
+                .iter()
+                .filter(|m| m.height > 0)
+                .map(|m| m.height)
+                .min()
+            {
+                return min_h;
+            }
+        }
+    }
+    fallback_h
 }
 
 fn is_delete_message(ev: &ClientMessageEvent, wm_protocols: u32, wm_delete_window: u32) -> bool {
