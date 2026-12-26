@@ -974,7 +974,10 @@ impl NetworkCollector {
             } else {
                 iface.is_up = sysfs_up;
                 iface.has_own_speed = false;
-                if !is_tun_device(&iface.name) {
+                if should_trust_sysfs_speed(
+                    is_tun_device(&iface.name),
+                    has_tun_lower_port(&iface.name),
+                ) {
                     let speed_str =
                         fs::read_to_string(format!("/sys/class/net/{}/speed", iface.name))
                             .unwrap_or_default();
@@ -1703,6 +1706,36 @@ fn read_iface_ifindex(name: &str) -> Option<u32> {
 
 fn is_tun_device(name: &str) -> bool {
     Path::new(&format!("/sys/class/net/{}/tun_flags", name)).exists()
+}
+
+/// Comprueba si un bridge o interfaz agregada contiene algún puerto inferior TUN/TAP (ej. `vnet0` en `virbr0`),
+/// cuya velocidad sintética de 10 Gbps contaminaría `/sys/class/net/<br>/speed`.
+fn has_tun_lower_port(name: &str) -> bool {
+    if let Ok(entries) = fs::read_dir(format!("/sys/class/net/{}", name)) {
+        for entry in entries.flatten() {
+            if let Some(fname) = entry.file_name().to_str() {
+                if let Some(port) = fname.strip_prefix("lower_") {
+                    if is_tun_device(port) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(entries) = fs::read_dir(format!("/sys/class/net/{}/brif", name)) {
+        for entry in entries.flatten() {
+            if let Some(port) = entry.file_name().to_str() {
+                if is_tun_device(port) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn should_trust_sysfs_speed(is_tun: bool, has_tun_lower: bool) -> bool {
+    !is_tun && !has_tun_lower
 }
 
 /// Decodifica secuencias escapadas `\xHH` y `\\` que imprime `iw` para SSIDs con UTF-8 (ñ, tildes, emojis)
@@ -3216,5 +3249,38 @@ mod tests {
         assert_eq!(format_bps(999_996_000.0), "1.00 Gbps");
         assert_eq!(format_bps(999_960.0), "1.00 Mbps");
         assert_eq!(format_bps(999.6), "1.0 Kbps");
+
+        // 8. Bridge con puerto TUN/TAP (ej. virbr0 + vnet0) no debe confiar en su sysfs/speed sintético
+        assert!(!should_trust_sysfs_speed(true, false));
+        assert!(!should_trust_sysfs_speed(false, true));
+        assert!(should_trust_sysfs_speed(false, false));
+        // Si br_vm tiene vnet0 (desconocido) + eth1 (1G), hereda 1G de eth1;
+        // si virbr0 solo tiene vnet0 (desconocido), queda con velocidad None (fallback desconocido).
+        parent_map.insert(
+            "br_vm".to_string(),
+            vec!["vnet0".to_string(), "eth1".to_string()],
+        );
+        parent_map.insert("virbr0".to_string(), vec!["vnet0".to_string()]);
+        let (br_vm_spd, br_vm_dup) = resolve_ancestors_from_parents(
+            "br_vm",
+            false,
+            &parent_map,
+            &known_by_name,
+            &duplex_by_name,
+        );
+        assert_eq!(
+            br_vm_spd,
+            Some(("eth1".to_string(), 1_000_000_000.0, DuplexMode::FullDuplex))
+        );
+        assert_eq!(br_vm_dup, Some(DuplexMode::FullDuplex));
+        let (virbr_spd, virbr_dup) = resolve_ancestors_from_parents(
+            "virbr0",
+            false,
+            &parent_map,
+            &known_by_name,
+            &duplex_by_name,
+        );
+        assert_eq!(virbr_spd, None);
+        assert_eq!(virbr_dup, None);
     }
 }

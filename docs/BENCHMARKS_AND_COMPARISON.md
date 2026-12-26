@@ -11,7 +11,7 @@ Resumen comparativo entre **`pulse-net`** (`pnet`, miembro de la Suite Pulse) y 
 | **`pulse-net` (`pnet`)** | Rust + `tiny-skia` + `x11rb` (CPU 2D) | **~8 – 12 MB** | **~1 – 3% (≈2.2%)** | **1 s** | **Sí (Nativa + Half-Duplex)** |
 | **Monitor Python + PyQt5** | Python 3 + `PyQt5` (`QPainter`) | ~55 – 68 MB | ~0.2% | 0.5 s | Depende de implementación |
 | **Sniffnet** | Rust + `iced` (GPU Vulkan/GL) + `libpcap` | ~95 – 140 MB | ~1.5% – 4.0% | 1 s (por paquete) | No (Solo Auto-Escala) |
-| **MRTG Clásico (`rateup`)** | Perl + C (`rateup` PNG por cron) | ~0 MB en reposo (~15 MB al correr) | ~0.05% | $\ge 5$ min (sub-minuto requiere `rrdtool`) | Sí (`Unscaled: dwmy`) |
+| **MRTG Clásico (`rateup`)** | Perl + C (`rateup` PNG por cron) | ~0 MB en reposo (~15 MB al correr) | ~0.05% | $\ge 5$ min ($< 5$ min requiere `rrdtool`) | Sí (`Unscaled: dwmy`) |
 | **Prometheus + Grafana** | Go + TypeScript/React (Web) | ~220 – 350 MB | ~0.5% – 1.5% | 5 s | Sí (Configurada en panel) |
 | **Netdata** | C + Agente de métricas completo | ~180 – 260 MB | ~1.0% – 2.5% | 1 s | No (Auto-Escala dinámica) |
 

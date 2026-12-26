@@ -1004,7 +1004,7 @@ impl PulseNetRenderer {
         } else {
             ""
         };
-        let title_compact = if iface.is_wifi {
+        let title_compact_base = if iface.is_wifi {
             let sig = iface
                 .signal_dbm
                 .map(|d| format!("{d}dBm"))
@@ -1021,23 +1021,22 @@ impl PulseNetRenderer {
                 &iface.ssid
             };
             format!(
-                "[{}] {} — Wi-Fi {} ({}, {}){}",
+                "[{}] {} — Wi-Fi {} ({}, {})",
                 if iface.is_up { "UP" } else { "DOWN" },
                 iface.name,
                 truncate_str(ssid_disp, 16),
                 sig,
                 phy,
-                sat_short
             )
         } else {
             format!(
-                "[{}] {} — {}{}",
+                "[{}] {} — {}",
                 if iface.is_up { "UP" } else { "DOWN" },
                 iface.name,
                 iface.duplex.label(),
-                sat_short
             )
         };
+        let title_compact = format!("{}{}", title_compact_base, sat_short);
         let title_col = if !is_minimal && iface.is_saturated {
             pal.text_alert
         } else {
@@ -1081,11 +1080,23 @@ impl PulseNetRenderer {
                 (title_compact, 12.0, Some(right_short), 11.5)
             } else {
                 let avail_w = (x + w - title_x - 8.0).max(80.0);
-                let max_chars = (avail_w / 7.2).max(12.0) as usize;
                 let t = if self.measure_text(&title_compact, 12.0) <= avail_w {
                     title_compact
                 } else {
-                    truncate_str(&title_compact, max_chars)
+                    // Reservar siempre espacio para el aviso [⚠ SAT] truncando solo el título base
+                    let sat_w = if sat_short.is_empty() {
+                        0.0
+                    } else {
+                        self.measure_text(sat_short, 12.0)
+                    };
+                    let base_avail = (avail_w - sat_w).max(40.0);
+                    let mut chars_limit = title_compact_base.chars().count();
+                    let mut fitted = title_compact_base.clone();
+                    while chars_limit > 8 && self.measure_text(&fitted, 12.0) > base_avail {
+                        chars_limit -= 1;
+                        fitted = truncate_str(&title_compact_base, chars_limit);
+                    }
+                    format!("{}{}", fitted, sat_short)
                 };
                 (t, 12.0, None, 11.5)
             };
