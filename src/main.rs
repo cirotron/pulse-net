@@ -274,8 +274,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let win_id: Window = conn.generate_id()?;
     let gc_id: Gcontext = conn.generate_id()?;
 
-    let monitor_h = query_monitor_height(&conn, screen.root, screen.height_in_pixels);
-    let max_win_h: u32 = (monitor_h as u32)
+    let monitor_h = query_monitor_height(&conn, screen.root, None, screen.height_in_pixels);
+    let mut max_win_h: u32 = (monitor_h as u32)
         .saturating_sub(60)
         .max(260)
         .min(u16::MAX as u32);
@@ -472,6 +472,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         renderer.resize(cur_w, cur_h);
                         needs_redraw = true;
+                    }
+                    // Actualizar el alto máximo según el monitor XRandR que contiene la ventana
+                    if let Ok(cookie) = conn.translate_coordinates(win_id, screen.root, 0, 0) {
+                        if let Ok(tr) = cookie.reply() {
+                            let cx = i32::from(tr.dst_x) + (cur_w as i32 / 2);
+                            let cy = i32::from(tr.dst_y) + (cur_h as i32 / 2);
+                            let mon_h = query_monitor_height(
+                                &conn,
+                                screen.root,
+                                Some((cx, cy)),
+                                screen.height_in_pixels,
+                            );
+                            max_win_h = (mon_h as u32)
+                                .saturating_sub(60)
+                                .max(260)
+                                .min(u16::MAX as u32);
+                        }
                     }
                 }
                 Event::ClientMessage(ev) => {
@@ -833,8 +850,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
 
-                    // Ignorar AltGr (Mod5, 0x80) en atajos para evitar que ej. AltGr+Q ('@') cierre la app
-                    if key_state & 0x0080 != 0 {
+                    // Ignorar AltGr (Mod5, 0x80) y autorrepetición en atajos (permitiendo scroll repetido)
+                    if should_ignore_shortcut(key_state, is_repeat, sym) {
                         continue;
                     }
 
@@ -883,14 +900,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
 
-                    // Ignorar autorrepetición del teclado en atajos de captura y alternancia de modo
-                    // (se permite repetición únicamente en flechas / RePág / AvPág de scroll).
-                    let is_scroll_key = matches!(sym, XK_UP | XK_PAGE_UP | XK_DOWN | XK_PAGE_DOWN);
-                    if is_repeat && !is_scroll_key {
-                        continue;
-                    }
-
-                    if context_menu.is_open {
+                    if context_menu.is_open
+                        && is_recognized_shortcut(sym, &keymap, ev.detail, key_state)
+                    {
                         context_menu.is_open = false;
                         needs_redraw = true;
                     }
@@ -1741,9 +1753,76 @@ fn local_timestamp_slug() -> String {
     format!("{}", secs)
 }
 
-fn query_monitor_height<C: Connection>(conn: &C, root: Window, fallback_h: u16) -> u16 {
+/// Devuelve `true` si la tecla debe ignorarse como atajo (Ctrl/Alt/Super/AltGr o autorrepetición en no-scroll).
+fn should_ignore_shortcut(key_state: u16, is_repeat: bool, sym: u32) -> bool {
+    if key_state & (0x0004 | 0x0008 | 0x0040 | 0x0080) != 0 {
+        return true;
+    }
+    let allows_repeat = matches!(
+        sym,
+        XK_BACKSPACE | XK_UP | XK_PAGE_UP | XK_DOWN | XK_PAGE_DOWN
+    );
+    is_repeat && !allows_repeat
+}
+
+/// Indica si un evento de teclado corresponde a un atajo reconocido (evita que teclas sueltas
+/// como Shift o Bloq Mayús cierren el menú contextual).
+fn is_recognized_shortcut(sym: u32, keymap: &KeyboardMap, detail: u8, key_state: u16) -> bool {
+    matches!(
+        sym,
+        XK_LOWER_Q
+            | XK_UPPER_Q
+            | XK_ESCAPE
+            | XK_SPACE
+            | XK_LOWER_O
+            | XK_UPPER_O
+            | XK_LOWER_L
+            | XK_UPPER_L
+            | XK_LOWER_M
+            | XK_UPPER_M
+            | XK_LOWER_D
+            | XK_UPPER_D
+            | XK_LOWER_P
+            | XK_UPPER_P
+            | XK_LOWER_U
+            | XK_UPPER_U
+            | XK_LOWER_H
+            | XK_UPPER_H
+            | XK_LOWER_T
+            | XK_UPPER_T
+            | XK_LOWER_A
+            | XK_UPPER_A
+            | XK_LOWER_S
+            | XK_UPPER_S
+            | XK_F12
+            | XK_LOWER_I
+            | XK_UPPER_I
+            | XK_UP
+            | XK_PAGE_UP
+            | XK_DOWN
+            | XK_PAGE_DOWN
+    ) || matches!(keymap.digit_or_dot(detail, key_state), Some('1'..='4'))
+}
+
+fn query_monitor_height<C: Connection>(
+    conn: &C,
+    root: Window,
+    window_center: Option<(i32, i32)>,
+    fallback_h: u16,
+) -> u16 {
     if let Ok(cookie) = conn.randr_get_monitors(root, true) {
         if let Ok(reply) = cookie.reply() {
+            if let Some((cx, cy)) = window_center {
+                if let Some(m) = reply.monitors.iter().find(|m| {
+                    let x0 = i32::from(m.x);
+                    let y0 = i32::from(m.y);
+                    let x1 = x0 + i32::from(m.width);
+                    let y1 = y0 + i32::from(m.height);
+                    m.height > 0 && cx >= x0 && cx < x1 && cy >= y0 && cy < y1
+                }) {
+                    return m.height;
+                }
+            }
             if let Some(primary) = reply.monitors.iter().find(|m| m.primary && m.height > 0) {
                 return primary.height;
             }
@@ -1958,5 +2037,42 @@ mod tests {
         assert!(std::fs::metadata(&saved).unwrap().len() > 0);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_keyboard_shortcut_filters_altgr_repeat_and_modifiers() {
+        let keymap = KeyboardMap {
+            min_keycode: 10,
+            keys: vec![KeyGroups {
+                groups: vec![vec![XK_0 + 1]],
+            }],
+        };
+
+        // AltGr (Mod5 = 0x0080) + Q debe ignorarse para no cerrar la app al escribir '@'
+        assert!(should_ignore_shortcut(0x0080, false, XK_LOWER_Q));
+        // Ctrl/Alt/Super también deben ignorarse
+        assert!(should_ignore_shortcut(0x0004, false, XK_LOWER_Q));
+        assert!(should_ignore_shortcut(0x0008, false, XK_LOWER_S));
+        assert!(should_ignore_shortcut(0x0040, false, XK_LOWER_M));
+        // Tecla normal sin repetición se acepta
+        assert!(!should_ignore_shortcut(0, false, XK_LOWER_Q));
+        assert!(!should_ignore_shortcut(0, false, XK_F12));
+
+        // Autorrepetición: bloqueada en S/F12/Espacio/M, permitida en Backspace y scroll
+        assert!(should_ignore_shortcut(0, true, XK_LOWER_S));
+        assert!(should_ignore_shortcut(0, true, XK_F12));
+        assert!(should_ignore_shortcut(0, true, XK_SPACE));
+        assert!(should_ignore_shortcut(0, true, XK_LOWER_M));
+        assert!(!should_ignore_shortcut(0, true, XK_BACKSPACE));
+        assert!(!should_ignore_shortcut(0, true, XK_UP));
+        assert!(!should_ignore_shortcut(0, true, XK_DOWN));
+        assert!(!should_ignore_shortcut(0, true, XK_PAGE_UP));
+        assert!(!should_ignore_shortcut(0, true, XK_PAGE_DOWN));
+
+        // Teclas modificadoras solas (Shift_L = 0xffe1, Caps_Lock = 0xffe5) no son atajos reconocidos
+        assert!(!is_recognized_shortcut(0xffe1, &keymap, 99, 0));
+        assert!(!is_recognized_shortcut(0xffe5, &keymap, 99, 0));
+        assert!(is_recognized_shortcut(XK_LOWER_M, &keymap, 99, 0));
+        assert!(is_recognized_shortcut(0, &keymap, 10, 0)); // '1'
     }
 }

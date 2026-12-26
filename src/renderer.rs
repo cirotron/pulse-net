@@ -1015,11 +1015,16 @@ impl PulseNetRenderer {
             } else {
                 "-".to_string()
             };
+            let ssid_disp = if iface.ssid.is_empty() {
+                "-"
+            } else {
+                &iface.ssid
+            };
             format!(
                 "[{}] {} — Wi-Fi {} ({}, {}){}",
                 if iface.is_up { "UP" } else { "DOWN" },
                 iface.name,
-                truncate_str(&iface.ssid, 16),
+                truncate_str(ssid_disp, 16),
                 sig,
                 phy,
                 sat_short
