@@ -72,7 +72,7 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
     - Panel inferior desplegable que consulta sockets activos en segundo plano (`ss -tupn`, asociados heurísticamente a cada interfaz por dirección IP local vía `ip`), ordenándolos por `ESTAB` y cola activa (`Recv-Q + Send-Q`) y filtrándolos por interfaz cuando hay una sola tarjeta visible (marcando con `~` las conexiones cuya IP local está asignada a varias interfaces). Sin privilegios de `root`, Linux oculta el nombre y PID de procesos de otros usuarios (mostrados como `desconocido`).
 
 11. **Capturas PNG Nativas y Menú Contextual (Tecla `S` / `F12` o Clic Derecho):**
-    - Guarda una captura limpia de la ventana en formato `.png` directamente desde el framebuffer en memoria (`tiny-skia`, sin subprocesos externos) en `$XDG_PICTURES_DIR` (o `~/Imágenes` / `~/Pictures` / `$HOME`), con nombre `pulse-net_YYYY-MM-DD_HH-MM-SS.png`, aviso temporal en ventana y ruta impresa por `stdout`. El menú contextual con clic derecho ofrece acceso rápido a la captura y a los modos principales.
+    - Guarda una captura limpia de la ventana en formato `.png` directamente desde el framebuffer en memoria (`tiny-skia`, sin subprocesos externos) en `$XDG_PICTURES_DIR` (o la ruta `XDG_PICTURES_DIR` de `$XDG_CONFIG_HOME/user-dirs.dirs` / `~/.config/user-dirs.dirs`, luego `~/Imágenes`, `~/Pictures`, `$HOME` o `.`), con nombre `pulse-net_YYYY-MM-DD_HH-MM-SS.png`, aviso temporal en ventana y ruta impresa por `stdout`. El menú contextual con clic derecho ofrece acceso rápido a la captura y a los modos principales.
 
 ---
 
@@ -90,7 +90,7 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
 | **Rueda del Mouse en Eje Y** | Subir / bajar instantáneamente entre escalas predefinidas |
 | **Clic Derecho en Eje Y / Selector** | Ciclar rápidamente al siguiente preset de escala (también funciona haciendo clic derecho sobre el selector de escala abierto) |
 | **Clic Derecho en la Ventana** | Abrir menú contextual rápido (**Guardar captura `.png`**, pausar, estilo, escala, tema, Mini-Desklet, procesos; en Mini-Desklet muestra solo captura, pausar y salir de Mini-Desklet; fuera del eje Y y del selector, cierra el selector de escala si estaba abierto) |
-| **`S` / `F12`** | Guardar captura limpia de la ventana en `.png` (en `$XDG_PICTURES_DIR` / `~/Imágenes` / `~/Pictures`, funciona también en pausa y Mini-Desklet) |
+| **`S` / `F12`** | Guardar captura limpia de la ventana en `.png` (en `$XDG_PICTURES_DIR`, `user-dirs.dirs`, `~/Imágenes`, `~/Pictures` o `$HOME`; funciona también en pausa y Mini-Desklet) |
 | **`U`** | Ciclar modos de escala del eje Y |
 | **`H`** | Mostrar u ocultar la curva de ocupación total Half-Duplex ($\text{RX} + \text{TX}$, solo estilo Clásico; Wi-Fi, túneles sobre Wi-Fi y Ethernet half-duplex) |
 | **`T`** | Alternar tema: **Oscuro Moderno** $\leftrightarrow$ **Clásico Claro** |

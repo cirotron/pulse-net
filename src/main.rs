@@ -937,7 +937,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
 
                     if context_menu.is_open
-                        && is_recognized_shortcut(sym, &keymap, ev.detail, key_state)
+                        && is_recognized_shortcut(
+                            sym,
+                            &keymap,
+                            ev.detail,
+                            key_state,
+                            is_minimal_mode,
+                        )
                     {
                         context_menu.is_open = false;
                         needs_redraw = true;
@@ -1838,45 +1844,24 @@ fn should_ignore_shortcut(key_state: u16, is_repeat: bool, sym: u32) -> bool {
 
 /// Indica si un evento de teclado corresponde a un atajo reconocido (evita que teclas sueltas
 /// como Shift o Bloq Mayús cierren el menú contextual).
-fn is_recognized_shortcut(sym: u32, keymap: &KeyboardMap, detail: u8, key_state: u16) -> bool {
-    matches!(
-        sym,
-        XK_LOWER_Q
-            | XK_UPPER_Q
-            | XK_ESCAPE
-            | XK_SPACE
-            | XK_LOWER_O
-            | XK_UPPER_O
-            | XK_LOWER_L
-            | XK_UPPER_L
-            | XK_LOWER_M
-            | XK_UPPER_M
-            | XK_LOWER_D
-            | XK_UPPER_D
-            | XK_LOWER_P
-            | XK_UPPER_P
-            | XK_LOWER_U
-            | XK_UPPER_U
-            | XK_LOWER_H
-            | XK_UPPER_H
-            | XK_LOWER_T
-            | XK_UPPER_T
-            | XK_LOWER_A
-            | XK_UPPER_A
-            | XK_LOWER_S
-            | XK_UPPER_S
-            | XK_F12
-            | XK_LOWER_I
-            | XK_UPPER_I
-            | XK_UP
-            | XK_PAGE_UP
-            | XK_DOWN
-            | XK_PAGE_DOWN
-            | XK_KP_UP
-            | XK_KP_PAGE_UP
-            | XK_KP_DOWN
-            | XK_KP_PAGE_DOWN
-    ) || matches!(keymap.digit_or_dot(detail, key_state), Some('1'..='4'))
+fn is_recognized_shortcut(
+    sym: u32,
+    keymap: &KeyboardMap,
+    detail: u8,
+    key_state: u16,
+    is_minimal_mode: bool,
+) -> bool {
+    let numlock_off = key_state & 0x0010 == 0;
+    match sym {
+        XK_LOWER_Q | XK_UPPER_Q | XK_ESCAPE | XK_SPACE | XK_LOWER_O | XK_UPPER_O | XK_LOWER_L
+        | XK_UPPER_L | XK_LOWER_M | XK_UPPER_M | XK_LOWER_D | XK_UPPER_D | XK_LOWER_U
+        | XK_UPPER_U | XK_LOWER_H | XK_UPPER_H | XK_LOWER_T | XK_UPPER_T | XK_LOWER_A
+        | XK_UPPER_A | XK_LOWER_S | XK_UPPER_S | XK_F12 | XK_LOWER_I | XK_UPPER_I | XK_UP
+        | XK_PAGE_UP | XK_DOWN | XK_PAGE_DOWN => true,
+        XK_LOWER_P | XK_UPPER_P => !is_minimal_mode,
+        XK_KP_UP | XK_KP_PAGE_UP | XK_KP_DOWN | XK_KP_PAGE_DOWN if numlock_off => true,
+        _ => matches!(keymap.digit_or_dot(detail, key_state), Some('1'..='4')),
+    }
 }
 
 fn query_monitor_height<C: Connection>(
@@ -2160,9 +2145,57 @@ mod tests {
         assert!(!should_ignore_shortcut(0, true, XK_PAGE_DOWN));
 
         // Teclas modificadoras solas (Shift_L = 0xffe1, Caps_Lock = 0xffe5) no son atajos reconocidos
-        assert!(!is_recognized_shortcut(0xffe1, &keymap, 99, 0));
-        assert!(!is_recognized_shortcut(0xffe5, &keymap, 99, 0));
-        assert!(is_recognized_shortcut(XK_LOWER_M, &keymap, 99, 0));
-        assert!(is_recognized_shortcut(0, &keymap, 10, 0)); // '1'
+        assert!(!is_recognized_shortcut(0xffe1, &keymap, 99, 0, false));
+        assert!(!is_recognized_shortcut(0xffe5, &keymap, 99, 0, false));
+        assert!(is_recognized_shortcut(XK_LOWER_M, &keymap, 99, 0, false));
+        assert!(is_recognized_shortcut(0, &keymap, 10, 0, false)); // '1'
+
+        // P se reconoce en modo normal pero no en --minimal
+        assert!(is_recognized_shortcut(XK_LOWER_P, &keymap, 99, 0, false));
+        assert!(!is_recognized_shortcut(XK_LOWER_P, &keymap, 99, 0, true));
+
+        // Keypad 8/9 (KP_UP / KP_PAGE_UP) y 2/3 (KP_DOWN / KP_PAGE_DOWN) según NumLock
+        let kp_keymap = KeyboardMap {
+            min_keycode: 20,
+            keys: vec![
+                // keycode 20: KP_Up / KP_8
+                KeyGroups {
+                    groups: vec![vec![XK_KP_UP, XK_KP_0 + 8]],
+                },
+                // keycode 21: KP_Page_Up / KP_9
+                KeyGroups {
+                    groups: vec![vec![XK_KP_PAGE_UP, XK_KP_0 + 9]],
+                },
+                // keycode 22: KP_Down / KP_2
+                KeyGroups {
+                    groups: vec![vec![XK_KP_DOWN, XK_KP_0 + 2]],
+                },
+            ],
+        };
+        let numlock_on = 0x0010;
+        // Con NumLock apagado, KP_UP / KP_PAGE_UP / KP_DOWN hacen scroll -> son atajos reconocidos
+        assert!(is_recognized_shortcut(XK_KP_UP, &kp_keymap, 20, 0, false));
+        assert!(is_recognized_shortcut(
+            XK_KP_PAGE_UP,
+            &kp_keymap,
+            21,
+            0,
+            false
+        ));
+        assert!(is_recognized_shortcut(XK_KP_DOWN, &kp_keymap, 22, 0, false));
+        // Con NumLock encendido, 8 y 9 no son atajos (no cierran el menú), mientras que 2 sí ('1'..='4')
+        assert!(!is_recognized_shortcut(
+            XK_KP_UP, &kp_keymap, 20, numlock_on, false
+        ));
+        assert!(!is_recognized_shortcut(
+            XK_KP_PAGE_UP,
+            &kp_keymap,
+            21,
+            numlock_on,
+            false
+        ));
+        assert!(is_recognized_shortcut(
+            XK_KP_DOWN, &kp_keymap, 22, numlock_on, false
+        ));
     }
 }

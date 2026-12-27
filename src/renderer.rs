@@ -908,7 +908,7 @@ impl PulseNetRenderer {
         let ceil_bps = iface.effective_ceiling_bps(scale_mode);
         let max_bytes_per_sec = ceil_bps / 8.0;
 
-        // LEDs de tráfico en tiempo real (Win95/OS2 Pulse style)
+        // LEDs de tráfico RX/TX en tiempo real (estilo Win95 Dial-Up / wmnet)
         if !is_minimal {
             let rx_active = iface.last_sample_valid
                 && (iface.rx_packets_delta > 0
