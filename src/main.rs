@@ -1185,7 +1185,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         if now.duration_since(last_tick) >= Duration::from_secs(1) {
-            collector.sample(drawer_visible);
+            collector.sample(drawer_visible && !freeze_state.is_frozen);
             last_tick += Duration::from_secs(1);
             if now.duration_since(last_tick) >= Duration::from_millis(500) {
                 last_tick = now;

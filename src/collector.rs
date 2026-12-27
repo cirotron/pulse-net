@@ -1308,26 +1308,23 @@ impl NetworkCollector {
         }
 
         // Precalcular mapa de padres (soporta múltiples `lower_*` en bridges y bonds)
-        // verificando que el supuesto padre exista y excluyendo dispositivos TUN/TAP (ej. vpn.casa)
+        // expandiendo también nodos intermedios excluidos de la UI (ej. `br-lan`, `docker0`)
+        // presentes en `default_routes` o como padres de VLANs visibles.
+        let default_routes = default_route_physical_ifaces();
         let known_names: BTreeSet<String> = self.interfaces.keys().cloned().collect();
-        let parent_map: BTreeMap<String, Vec<String>> = self
-            .interfaces
-            .keys()
-            .filter_map(|name| {
-                let parents = resolve_parent_ifaces(name, Some(&known_names));
-                if parents.is_empty() {
-                    None
-                } else {
-                    Some((name.clone(), parents))
-                }
-            })
-            .collect();
+        let mut seeds: Vec<String> = self.interfaces.keys().cloned().collect();
+        for r in &default_routes {
+            if !known_names.contains(r) {
+                seeds.push(r.clone());
+            }
+        }
+        let parent_map =
+            build_parent_map_in_sysfs(Path::new("/sys/class/net"), &seeds, &known_names);
 
         // Priorizar la interfaz de la ruta por defecto (/proc/net/route y /proc/net/ipv6_route),
-        // siguiendo la cadena de padres (incluyendo bridges/bonds con múltiples `lower_*`) y descartando túneles TUN/WG.
-        // Si la ruta por defecto es física pero aún sin velocidad conocida, deja la velocidad desconocida
-        // y hereda solo su dúplex (sin caer a otra placa más rápida).
-        let default_routes = default_route_physical_ifaces();
+        // siguiendo la cadena de padres (incluyendo bridges/bonds excluidos como `br-*` con múltiples `lower_*`)
+        // y descartando túneles TUN/WG. Si la ruta por defecto es física pero aún sin velocidad conocida,
+        // deja la velocidad desconocida y hereda solo su dúplex (sin caer a otra placa más rápida).
         let (primary_phy, primary_duplex) = resolve_primary_phy_for_tunnels(
             &default_routes,
             &parent_map,
@@ -1465,17 +1462,19 @@ fn default_route_physical_ifaces() -> Vec<String> {
     out
 }
 
-/// Resuelve las interfaces inferiores (padres) vía `/sys/class/net/<iface>/lower_*`
+/// Resuelve las interfaces inferiores (padres) vía `<sysfs_root>/<iface>/lower_*`
 /// (soportando múltiples miembros en bridges y bonds) o, como respaldo, por `rsplit_once('.')`
-/// solo si no es TUN/TAP y el padre existe en `known_ifaces` o sysfs.
-pub(crate) fn resolve_parent_ifaces(
+/// solo si no es TUN/TAP y el padre existe en `known_ifaces` o `sysfs_root`.
+pub(crate) fn resolve_parent_ifaces_in_sysfs(
+    sysfs_root: &Path,
     name: &str,
     known_ifaces: Option<&BTreeSet<String>>,
 ) -> Vec<String> {
-    if is_tun_device(name) {
+    if sysfs_root.join(name).join("tun_flags").exists() {
         return Vec::new();
     }
-    if let Ok(entries) = fs::read_dir(format!("/sys/class/net/{}", name)) {
+    let iface_dir = sysfs_root.join(name);
+    if let Ok(entries) = fs::read_dir(&iface_dir) {
         let mut lowers = Vec::new();
         for entry in entries.flatten() {
             if let Some(fname) = entry.file_name().to_str() {
@@ -1489,13 +1488,22 @@ pub(crate) fn resolve_parent_ifaces(
             return lowers;
         }
     }
+    if let Ok(entries) = fs::read_dir(iface_dir.join("brif")) {
+        let mut ports = Vec::new();
+        for entry in entries.flatten() {
+            if let Some(fname) = entry.file_name().to_str() {
+                ports.push(fname.to_string());
+            }
+        }
+        if !ports.is_empty() {
+            ports.sort();
+            return ports;
+        }
+    }
     if let Some((prefix, suffix)) = name.rsplit_once('.') {
         if !prefix.is_empty() && !suffix.is_empty() {
             let parent_exists = match known_ifaces {
-                Some(set) => {
-                    set.contains(prefix)
-                        || Path::new(&format!("/sys/class/net/{}", prefix)).exists()
-                }
+                Some(set) => set.contains(prefix) || sysfs_root.join(prefix).exists(),
                 None => true,
             };
             if parent_exists {
@@ -1504,6 +1512,50 @@ pub(crate) fn resolve_parent_ifaces(
         }
     }
     Vec::new()
+}
+
+#[cfg(test)]
+pub(crate) fn resolve_parent_ifaces(
+    name: &str,
+    known_ifaces: Option<&BTreeSet<String>>,
+) -> Vec<String> {
+    resolve_parent_ifaces_in_sysfs(Path::new("/sys/class/net"), name, known_ifaces)
+}
+
+/// Construye el mapa de padres expandiendo recursivamente desde `seeds` (interfaces visibles + rutas por defecto),
+/// permitiendo atravesar interfaces excluidas de la UI (como `br-*` o `docker*`) hasta profundidad 8.
+pub(crate) fn build_parent_map_in_sysfs(
+    sysfs_root: &Path,
+    seeds: &[String],
+    known_ifaces: &BTreeSet<String>,
+) -> BTreeMap<String, Vec<String>> {
+    let mut parent_map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut visited: BTreeSet<String> = BTreeSet::new();
+    let mut frontier: Vec<String> = Vec::new();
+    for s in seeds {
+        if visited.insert(s.clone()) {
+            frontier.push(s.clone());
+        }
+    }
+    for _ in 0..8 {
+        if frontier.is_empty() {
+            break;
+        }
+        let mut next_frontier: Vec<String> = Vec::new();
+        for cur in &frontier {
+            let parents = resolve_parent_ifaces_in_sysfs(sysfs_root, cur, Some(known_ifaces));
+            if !parents.is_empty() {
+                for p in &parents {
+                    if visited.insert(p.clone()) {
+                        next_frontier.push(p.clone());
+                    }
+                }
+                parent_map.insert(cur.clone(), parents);
+            }
+        }
+        frontier = next_frontier;
+    }
+    parent_map
 }
 
 /// Recorre la jerarquía de interfaces inferiores (`parent_map`, por niveles hasta profundidad 8)
@@ -3348,6 +3400,63 @@ mod tests {
             !has_synthetic_speed_in_hierarchy(&tmp_sysfs, "br_phys"),
             "Bridge con solo puertos físicos sí puede confiar en sysfs/speed"
         );
+
+        // 8b. Ruta por defecto o VLAN sobre interfaz excluida (`br-lan` -> `wlp3s0` 300M Wi-Fi, con `eth1` 1G):
+        //     `br-lan` NO está en `known_names`, pero `build_parent_map_in_sysfs` debe expandirla igualmente.
+        fs::create_dir_all(tmp_sysfs.join("br-lan/lower_wlp3s0")).unwrap();
+        fs::create_dir_all(tmp_sysfs.join("vlan10/lower_br-lan")).unwrap();
+        let vis_known: BTreeSet<String> = ["wlp3s0", "eth1", "vlan10"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let seeds: Vec<String> = ["wlp3s0", "eth1", "vlan10", "br-lan"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let pmap_excl = build_parent_map_in_sysfs(&tmp_sysfs, &seeds, &vis_known);
+        let mut k_excl = BTreeMap::new();
+        k_excl.insert(
+            "wlp3s0".to_string(),
+            (300_000_000.0, DuplexMode::HalfDuplexWifi),
+        );
+        k_excl.insert(
+            "eth1".to_string(),
+            (1_000_000_000.0, DuplexMode::FullDuplex),
+        );
+        let mut d_excl = BTreeMap::new();
+        d_excl.insert("wlp3s0".to_string(), DuplexMode::HalfDuplexWifi);
+        d_excl.insert("eth1".to_string(), DuplexMode::FullDuplex);
+
+        let (tun_spd, tun_dup) = resolve_primary_phy_for_tunnels(
+            &["br-lan".to_string()],
+            &pmap_excl,
+            &k_excl,
+            &d_excl,
+            Some(("eth1".to_string(), 1_000_000_000.0, DuplexMode::FullDuplex)),
+        );
+        assert_eq!(
+            tun_spd,
+            Some((
+                "wlp3s0".to_string(),
+                300_000_000.0,
+                DuplexMode::HalfDuplexWifi
+            )),
+            "Ruta por defecto sobre br-lan excluido debe heredar wlp3s0 (300M), no eth1 (1G)"
+        );
+        assert_eq!(tun_dup, Some(DuplexMode::HalfDuplexWifi));
+
+        let (v_spd, v_dup) =
+            resolve_ancestors_from_parents("vlan10", false, &pmap_excl, &k_excl, &d_excl);
+        assert_eq!(
+            v_spd,
+            Some((
+                "wlp3s0".to_string(),
+                300_000_000.0,
+                DuplexMode::HalfDuplexWifi
+            )),
+            "VLAN visible sobre br-lan excluido debe heredar wlp3s0 (300M)"
+        );
+        assert_eq!(v_dup, Some(DuplexMode::HalfDuplexWifi));
         let _ = fs::remove_dir_all(&tmp_sysfs);
 
         // Herencia: br_vm (vnet0 desconocido + eth1 1G) hereda 1G de eth1; virbr0 (solo vnet0) queda None
