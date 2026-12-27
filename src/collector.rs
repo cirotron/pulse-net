@@ -1204,14 +1204,10 @@ impl NetworkCollector {
             // Propagar corrección histórica respetando explícitamente `sample.speed_origin`:
             // - `OwnOrPhysical`: nunca se sobrescribe aunque cambie la topología mientras `iw` corre.
             // - `Inherited(src)`: se corrige si `src` coincide con la placa Wi-Fi que respondió.
-            // - `PendingInherited`: se corrige si la fuente vigente actual coincide con esa placa.
+            // - `PendingInherited(Some(expected))`: se corrige solo si coincide con la placa esperada.
+            // - `PendingInherited(None)`: sin ancestro identificable al muestrear; se conserva desconocida.
             for iface in self.interfaces.values_mut() {
                 if iface.duplex == DuplexMode::Virtual {
-                    let current_src = if !iface.has_own_speed {
-                        iface.inherited_speed_source.clone()
-                    } else {
-                        None
-                    };
                     if let Some(sample) = iface
                         .history
                         .iter_mut()
@@ -1224,7 +1220,7 @@ impl NetworkCollector {
                             SampleSpeedOrigin::PendingInherited(Some(expected)) => {
                                 Some(expected.as_str())
                             }
-                            SampleSpeedOrigin::PendingInherited(None) => current_src.as_deref(),
+                            SampleSpeedOrigin::PendingInherited(None) => None,
                         };
                         let matched = target_src.and_then(|src| {
                             historical_wifi_updates
@@ -1263,7 +1259,7 @@ impl NetworkCollector {
                                 .find(|s| s.timestamp == Some(requested_at))
                             {
                                 let can_apply = match &sample.speed_origin {
-                                    SampleSpeedOrigin::PendingInherited(None) => true,
+                                    SampleSpeedOrigin::PendingInherited(None) => false,
                                     SampleSpeedOrigin::PendingInherited(Some(expected)) => {
                                         expected == &src
                                     }
@@ -1897,10 +1893,14 @@ pub(crate) fn parse_proc_net_dev_bytes(raw: &[u8]) -> Vec<(String, u64, u64, u64
         if cols.len() < 10 {
             continue;
         }
-        let rx_bytes = cols[0].parse::<u64>().unwrap_or(0);
-        let rx_packets = cols[1].parse::<u64>().unwrap_or(0);
-        let tx_bytes = cols[8].parse::<u64>().unwrap_or(0);
-        let tx_packets = cols[9].parse::<u64>().unwrap_or(0);
+        let (Ok(rx_bytes), Ok(rx_packets), Ok(tx_bytes), Ok(tx_packets)) = (
+            cols[0].parse::<u64>(),
+            cols[1].parse::<u64>(),
+            cols[8].parse::<u64>(),
+            cols[9].parse::<u64>(),
+        ) else {
+            continue;
+        };
         out.push((
             iface.to_string(),
             rx_bytes,
@@ -1910,6 +1910,28 @@ pub(crate) fn parse_proc_net_dev_bytes(raw: &[u8]) -> Vec<(String, u64, u64, u64
         ));
     }
     out
+}
+
+fn parse_ss_users_field(proc_str: &str) -> (String, Option<u32>) {
+    let mut comm = "desconocido".to_string();
+    let mut search_slice = proc_str;
+    if let Some(start) = proc_str.find("((\"") {
+        let after_open = &proc_str[start + 3..];
+        if let Some(end) = after_open.find('"') {
+            comm = after_open[..end].to_string();
+            search_slice = &after_open[end + 1..];
+        }
+    }
+    let pid = search_slice
+        .find(",pid=")
+        .map(|i| i + 5)
+        .or_else(|| search_slice.find("pid=").map(|i| i + 4))
+        .and_then(|offset| {
+            let rest = &search_slice[offset..];
+            let num_str: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            num_str.parse::<u32>().ok()
+        });
+    (comm, pid)
 }
 
 fn read_iface_ifindex(name: &str) -> Option<u32> {
@@ -2192,16 +2214,9 @@ fn query_ss_processes(
 
         if parts.len() >= 7 {
             let proc_str = parts[6..].join(" ");
-            if let Some(start) = proc_str.find("((\"") {
-                if let Some(end) = proc_str[start + 3..].find('"') {
-                    comm = proc_str[start + 3..start + 3 + end].to_string();
-                }
-            }
-            if let Some(pstart) = proc_str.find("pid=") {
-                let rest = &proc_str[pstart + 4..];
-                let num_str: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-                pid = num_str.parse::<u32>().ok();
-            }
+            let (parsed_comm, parsed_pid) = parse_ss_users_field(&proc_str);
+            comm = parsed_comm;
+            pid = parsed_pid;
         }
 
         let ifaces = resolve_local_ifaces(&local, ip_to_ifaces);
@@ -3770,7 +3785,7 @@ mod tests {
             "300M sobre 400M Wi-Fi (>=65%) debe activar saturación inmediatamente en wlan_nest.10.20"
         );
 
-        // 10. B04: parse_proc_net_dev_bytes descarta líneas con nombres no UTF-8 sin perder las válidas
+        // 10. B04 y B08: parse_proc_net_dev_bytes descarta líneas no UTF-8 o con contadores inválidos
         let mut raw_dev = Vec::new();
         raw_dev.extend_from_slice(b"Inter-|   Receive |  Transmit\n");
         raw_dev.extend_from_slice(
@@ -3778,10 +3793,64 @@ mod tests {
         );
         raw_dev.extend_from_slice(b"  eth0: 1000 10 0 0 0 0 0 0 2000 20 0 0 0 0 0 0\n");
         raw_dev.extend_from_slice(b"  bad\xff: 999 9 0 0 0 0 0 0 999 9 0 0 0 0 0 0\n");
+        raw_dev.extend_from_slice(b"  eth1: notanumber 10 0 0 0 0 0 0 2000 20 0 0 0 0 0 0\n");
         raw_dev.extend_from_slice(b"wlp3s0: 3000 30 0 0 0 0 0 0 4000 40 0 0 0 0 0 0\n");
         let parsed = parse_proc_net_dev_bytes(&raw_dev);
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].0, "eth0");
         assert_eq!(parsed[1].0, "wlp3s0");
+
+        // 11. B07: PendingInherited(None) sin ancestro al tomar la muestra no adopta Wi-Fi aparecido después
+        let mut b07_col = NetworkCollector::new();
+        b07_col.interfaces.clear();
+        let mut b07_wifi = InterfaceData::new("wlan_b07".to_string(), 0, 0, 0, 0);
+        b07_wifi.is_up = true;
+        b07_wifi.is_wifi = true;
+        b07_wifi.duplex = DuplexMode::HalfDuplexWifi;
+        b07_wifi.speed_known = false;
+        b07_wifi.instance_id = 1;
+        b07_wifi.last_sample_valid = true;
+        b07_col.interfaces.insert("wlan_b07".to_string(), b07_wifi);
+        let mut b07_tun = InterfaceData::new("tun_b07".to_string(), 0, 0, 0, 0);
+        b07_tun.is_up = true;
+        b07_tun.duplex = DuplexMode::Virtual;
+        b07_tun.has_own_speed = false;
+        b07_tun.speed_known = false;
+        b07_tun.last_sample_valid = true;
+        b07_tun.history.push_back(TrafficSample {
+            rx_bps: 50_000_000.0,
+            tx_bps: 0.0,
+            negotiated_bps: 100_000_000.0,
+            speed_known: false,
+            uses_wifi_rules: false,
+            uses_shared_medium: false,
+            speed_origin: SampleSpeedOrigin::PendingInherited(None),
+            dt_secs: 1.0,
+            timestamp: Some(t1),
+        });
+        b07_col.interfaces.insert("tun_b07".to_string(), b07_tun);
+        let iw_b07 =
+            "Connected to aa:bb:cc\n\tSSID: Casa\n\ttx bitrate: 300.0 MBit/s\n".to_string();
+        b07_col.apply_wifi_link_results(t1, vec![("wlan_b07".to_string(), Some(1), Some(iw_b07))]);
+        let b07_sample = b07_col
+            .interfaces
+            .get("tun_b07")
+            .unwrap()
+            .history
+            .back()
+            .unwrap();
+        assert!(
+            !b07_sample.speed_known,
+            "PendingInherited(None) debe conservar speed_known=false"
+        );
+        assert_eq!(b07_sample.negotiated_bps, 100_000_000.0);
+
+        // 12. B10: parse_ss_users_field no confunde "pid=..." dentro del nombre del proceso
+        let (c1, p1) = parse_ss_users_field(r#"users:(("pid=123",pid=4567,fd=8))"#);
+        assert_eq!(c1, "pid=123");
+        assert_eq!(p1, Some(4567));
+        let (c2, p2) = parse_ss_users_field(r#"users:(("firefox",pid=999,fd=12))"#);
+        assert_eq!(c2, "firefox");
+        assert_eq!(p2, Some(999));
     }
 }

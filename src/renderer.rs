@@ -347,6 +347,7 @@ impl PulseNetRenderer {
         style: GraphStyle,
         show_half_duplex_total: bool,
         filter_label: &str,
+        explicit_filter_iface: Option<&str>,
         popup: &ScalePopupState,
         freeze_state: FreezeState,
         top_processes: &[ProcessNetInfo],
@@ -387,7 +388,7 @@ impl PulseNetRenderer {
             } else {
                 self.fill_rect(0.0, 0.0, w, h, pal.card_bg);
                 self.stroke_rect(0.0, 0.0, w, h, pal.card_border, 1.5);
-                let msg = if filter_label.contains("no disponible") {
+                let msg = if explicit_filter_iface.is_some() {
                     filter_label
                 } else {
                     "Sin interfaces activas"
@@ -397,7 +398,7 @@ impl PulseNetRenderer {
                     12.0,
                     h * 0.5 - 14.0,
                     11.5,
-                    if filter_label.contains("no disponible") {
+                    if explicit_filter_iface.is_some() {
                         pal.text_alert
                     } else {
                         pal.text_primary
@@ -616,7 +617,7 @@ impl PulseNetRenderer {
 
         if interfaces.is_empty() {
             let max_msg_w = (w - 40.0).max(80.0);
-            let raw_empty = if filter_label.contains("no disponible") {
+            let raw_empty = if explicit_filter_iface.is_some() {
                 format!("Interfaz {}", filter_label)
             } else {
                 "No hay interfaces de red activas para mostrar.".to_string()
@@ -670,14 +671,10 @@ impl PulseNetRenderer {
 
         if drawer_active {
             let drawer_y = h - PROCESS_DRAWER_HEIGHT - 2.0;
-            let filter_iface_owned = if self.card_hitboxes.len() == 1 {
+            let filter_iface_owned = if let Some(explicit) = explicit_filter_iface {
+                Some(explicit.to_string())
+            } else if self.card_hitboxes.len() == 1 {
                 Some(self.card_hitboxes[0].1.clone())
-            } else if self.card_hitboxes.is_empty() && filter_label.contains(" (no disponible") {
-                filter_label
-                    .split(" (no disponible")
-                    .next()
-                    .filter(|s| !s.is_empty())
-                    .map(String::from)
             } else {
                 None
             };
@@ -2650,6 +2647,7 @@ mod tests {
                     GraphStyle::ClassicMrtg,
                     true,
                     "Interfaces activas",
+                    None,
                     &popup,
                     FreezeState::default(),
                     &[],
@@ -2698,6 +2696,7 @@ mod tests {
             GraphStyle::ClassicMrtg,
             true,
             "Interfaces activas",
+            None,
             &popup,
             FreezeState::default(),
             &[],
@@ -2783,6 +2782,7 @@ mod tests {
                             style,
                             true,
                             "Interfaces activas",
+                            None,
                             &popup,
                             freeze,
                             &[],
@@ -2831,6 +2831,7 @@ mod tests {
             GraphStyle::ClassicMrtg,
             true,
             "Interfaces activas",
+            None,
             &popup,
             FreezeState::default(),
             &[],
@@ -2948,6 +2949,7 @@ mod tests {
             GraphStyle::ClassicMrtg,
             true,
             "Solo wlp3s0",
+            Some("wlp3s0"),
             &popup,
             FreezeState {
                 is_frozen: false,
@@ -2972,6 +2974,7 @@ mod tests {
             GraphStyle::ClassicMrtg,
             true,
             "Solo wlp3s0",
+            Some("wlp3s0"),
             &popup,
             FreezeState {
                 is_frozen: true,
@@ -3008,6 +3011,7 @@ mod tests {
             GraphStyle::ClassicMrtg,
             true,
             "Interfaces activas",
+            None,
             &popup,
             FreezeState {
                 is_frozen: false,
@@ -3047,6 +3051,7 @@ mod tests {
             GraphStyle::ClassicMrtg,
             true,
             "Interfaces activas",
+            None,
             &popup,
             FreezeState::default(),
             &[],
@@ -3085,6 +3090,7 @@ mod tests {
             GraphStyle::OpposingWmnet,
             true,
             "Interfaces activas",
+            None,
             &popup,
             FreezeState::default(),
             &[],
@@ -3174,6 +3180,7 @@ mod tests {
             GraphStyle::ClassicMrtg,
             true,
             "Solo tailscale0",
+            Some("tailscale0"),
             &popup,
             FreezeState::default(),
             &[],
@@ -3195,6 +3202,7 @@ mod tests {
             GraphStyle::ClassicMrtg,
             false,
             "Solo tailscale0",
+            Some("tailscale0"),
             &popup,
             FreezeState::default(),
             &[],

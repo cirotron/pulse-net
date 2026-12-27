@@ -227,6 +227,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 process::exit(1);
             }
             other => {
+                if other.trim().is_empty() {
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "Error: el nombre de interfaz no puede estar vacío."
+                    );
+                    process::exit(1);
+                }
                 if let Some(prev) = &cli_iface_arg {
                     let _ = writeln!(
                         std::io::stderr(),
@@ -439,6 +446,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut last_click_time: Option<Instant> = None;
     let mut last_click_pos: (f32, f32) = (0.0, 0.0);
+    let mut last_click_card: Option<String> = None;
 
     loop {
         while let Some(event) = conn.poll_for_event()? {
@@ -745,6 +753,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     needs_redraw = true;
                                 }
                                 last_click_time = None;
+                                last_click_card = None;
                             } else {
                                 let hit_yaxis =
                                     renderer.yaxis_hitboxes.iter().any(|r| r.contains(mx, my));
@@ -754,24 +763,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     popup.custom_input.clear();
                                     needs_redraw = true;
                                     last_click_time = None;
+                                    last_click_card = None;
                                 } else {
+                                    let clicked_card = renderer
+                                        .card_hitboxes
+                                        .iter()
+                                        .find(|(rect, _)| rect.contains(mx, my))
+                                        .map(|(_, name)| name.clone());
                                     let now_click = Instant::now();
                                     let is_double_click = if let Some(prev_t) = last_click_time {
                                         now_click.duration_since(prev_t)
                                             <= Duration::from_millis(400)
                                             && (mx - last_click_pos.0).abs() <= 16.0
                                             && (my - last_click_pos.1).abs() <= 16.0
+                                            && clicked_card.is_some()
+                                            && clicked_card == last_click_card
                                     } else {
                                         false
                                     };
 
                                     if is_double_click {
                                         last_click_time = None;
-                                        let clicked_card = renderer
-                                            .card_hitboxes
-                                            .iter()
-                                            .find(|(rect, _)| rect.contains(mx, my))
-                                            .map(|(_, name)| name.clone());
+                                        last_click_card = None;
 
                                         if let Some(iface_name) = clicked_card {
                                             match &filter_mode {
@@ -790,6 +803,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     } else {
                                         last_click_time = Some(now_click);
                                         last_click_pos = (mx, my);
+                                        last_click_card = clicked_card;
                                     }
                                 }
                             }
@@ -1315,6 +1329,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ),
             };
 
+            let explicit_filter_iface = match &filter_mode {
+                FilterMode::SingleName(name) => Some(name.as_str()),
+                FilterMode::AllActive => None,
+            };
+
             renderer.render(
                 &selected,
                 scale_mode,
@@ -1323,6 +1342,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 graph_style,
                 show_half_duplex_total,
                 &filter_label,
+                explicit_filter_iface,
                 &popup,
                 freeze_state,
                 procs_slice,
