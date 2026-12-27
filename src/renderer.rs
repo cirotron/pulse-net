@@ -1236,6 +1236,7 @@ impl PulseNetRenderer {
                     100_000_000.0,
                     1_000_000_000.0,
                 ];
+                let mut last_lbl_y: Option<f32> = None;
                 for &mark in &log_marks {
                     if mark >= ceil_bps {
                         continue;
@@ -1245,9 +1246,15 @@ impl PulseNetRenderer {
                     if py < plot_top + 13.0 {
                         continue;
                     }
+                    let lbl_y = (py - 5.0).min(plot_bottom - 11.0);
+                    if let Some(prev_y) = last_lbl_y {
+                        if (prev_y - lbl_y).abs() < 12.0 {
+                            continue;
+                        }
+                    }
+                    last_lbl_y = Some(lbl_y);
                     self.stroke_line(plot_left, py, plot_right, py, pal.grid_line, 1.0, true);
                     let lbl = format!("log {:>8}", short_bps(mark));
-                    let lbl_y = (py - 5.0).min(plot_bottom - 11.0);
                     self.draw_text(&lbl, yaxis_rect.x + 5.0, lbl_y, 10.5, pal.text_primary);
                 }
                 // Techo 100%
@@ -1271,6 +1278,7 @@ impl PulseNetRenderer {
             }
             (GraphStyle::OpposingWmnet, ScaleType::Logarithmic) => {
                 let log_marks = [10_000.0, 1_000_000.0, 100_000_000.0];
+                let mut last_rx_y: Option<f32> = None;
                 for &mark in &log_marks {
                     if mark >= ceil_bps {
                         continue;
@@ -1281,6 +1289,12 @@ impl PulseNetRenderer {
                     if (mid_y - py_rx) < 13.0 {
                         continue;
                     }
+                    if let Some(prev_y) = last_rx_y {
+                        if (py_rx - prev_y).abs() < 12.0 {
+                            continue;
+                        }
+                    }
+                    last_rx_y = Some(py_rx);
                     self.stroke_line(
                         plot_left,
                         py_rx,
@@ -1798,12 +1812,15 @@ impl PulseNetRenderer {
         self.fill_rect(x, y, w, h, pal.popup_bg);
         self.stroke_rect(x, y, w, h, pal.popup_border, 1.2);
 
+        let max_title_w = (w - 20.0).max(80.0);
+        let max_body_w = (w - 24.0).max(80.0);
+
         let post_tag = if procs_post_pause {
             " [actuales, post-pausa]"
         } else {
             ""
         };
-        let title = match filter_iface {
+        let title_full = match filter_iface {
             Some(name) => format!(
                 "⚡ Procesos y Sockets Activos ({}){} — [P] ocultar",
                 name, post_tag
@@ -1812,6 +1829,20 @@ impl PulseNetRenderer {
                 "⚡ Procesos y Sockets Activos (ss -tupn){} — [P] ocultar",
                 post_tag
             ),
+        };
+        let title = if self.measure_text(&title_full, 11.5) <= max_title_w {
+            title_full
+        } else {
+            let short_post = if procs_post_pause {
+                " [post-pausa]"
+            } else {
+                ""
+            };
+            let title_short = match filter_iface {
+                Some(name) => format!("⚡ Procesos ({}){} — [P]", name, short_post),
+                None => format!("⚡ Procesos (ss){} — [P]", short_post),
+            };
+            self.fit_text_to_width(&title_short, 11.5, max_title_w)
         };
         self.draw_text(&title, x + 10.0, y + 6.0, 11.5, pal.text_accent);
         self.stroke_line(
@@ -1826,33 +1857,30 @@ impl PulseNetRenderer {
 
         match process_status {
             ProcessQueryStatus::Loading => {
-                self.draw_text(
+                let msg = self.fit_text_to_width(
                     "Consultando sockets activos (ss -tupn)...",
-                    x + 12.0,
-                    y + 36.0,
                     11.0,
-                    pal.text_muted,
+                    max_body_w,
                 );
+                self.draw_text(&msg, x + 12.0, y + 36.0, 11.0, pal.text_muted);
                 return;
             }
             ProcessQueryStatus::SsMissing => {
-                self.draw_text(
+                let msg = self.fit_text_to_width(
                     "No se encontró 'ss' (paquete iproute2) en el sistema.",
-                    x + 12.0,
-                    y + 36.0,
                     11.0,
-                    pal.text_alert,
+                    max_body_w,
                 );
+                self.draw_text(&msg, x + 12.0, y + 36.0, 11.0, pal.text_alert);
                 return;
             }
             ProcessQueryStatus::SsFailed => {
-                self.draw_text(
+                let msg = self.fit_text_to_width(
                     "Error al ejecutar 'ss -tupn' (verificá permisos o iproute2).",
-                    x + 12.0,
-                    y + 36.0,
                     11.0,
-                    pal.text_alert,
+                    max_body_w,
                 );
+                self.draw_text(&msg, x + 12.0, y + 36.0, 11.0, pal.text_alert);
                 return;
             }
             ProcessQueryStatus::Ready => {}
@@ -1860,10 +1888,11 @@ impl PulseNetRenderer {
 
         if let Some(name) = filter_iface {
             if !ip_map_available {
-                let msg = format!(
+                let raw = format!(
                     "No se pudo filtrar sockets por {} ('ip' no disponible o falló).",
                     name
                 );
+                let msg = self.fit_text_to_width(&raw, 11.0, max_body_w);
                 self.draw_text(&msg, x + 12.0, y + 36.0, 11.0, pal.text_alert);
                 return;
             }
@@ -1879,11 +1908,12 @@ impl PulseNetRenderer {
             .collect();
 
         if visible.is_empty() {
-            let empty_msg = match filter_iface {
+            let raw = match filter_iface {
                 Some(name) => format!("No hay sockets TCP/UDP activos detectados en {}.", name),
                 None => "No hay sockets TCP/UDP con procesos activos detectados en este momento."
                     .to_string(),
             };
+            let empty_msg = self.fit_text_to_width(&raw, 11.0, max_body_w);
             self.draw_text(&empty_msg, x + 12.0, y + 36.0, 11.0, pal.text_muted);
             return;
         }
@@ -2371,6 +2401,19 @@ impl PulseNetRenderer {
             width += scaled.h_advance(resolve_glyph_id(font, ch));
         }
         width
+    }
+
+    fn fit_text_to_width(&self, text: &str, px_size: f32, max_w: f32) -> String {
+        if self.measure_text(text, px_size) <= max_w {
+            return text.to_string();
+        }
+        let mut limit = text.chars().count();
+        let mut fitted = text.to_string();
+        while limit > 4 && self.measure_text(&fitted, px_size) > max_w {
+            limit -= 1;
+            fitted = truncate_str(text, limit);
+        }
+        fitted
     }
 
     fn draw_text(&mut self, text: &str, x: f32, y: f32, px_size: f32, rgb: (u8, u8, u8)) {
