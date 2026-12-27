@@ -304,6 +304,7 @@ pub struct InterfaceData {
     pub inherited_duplex: Option<DuplexMode>,
     pub inherited_speed_source: Option<String>,
     pub last_wifi_probe_ts: Option<BootInstant>,
+    pub last_counter_ts: Option<BootInstant>,
     pub window_now: Option<BootInstant>,
     pub history: VecDeque<TrafficSample>,
 }
@@ -390,6 +391,7 @@ impl InterfaceData {
             inherited_duplex: None,
             inherited_speed_source: None,
             last_wifi_probe_ts: None,
+            last_counter_ts: None,
             window_now: None,
             history,
         }
@@ -790,111 +792,9 @@ impl NetworkCollector {
         if let Ok(raw_bytes) = fs::read("/proc/net/dev") {
             proc_read_ok = true;
             self.last_sample_time = now;
-            let mut seen = BTreeSet::new();
-            for (iface_str, rx_bytes, rx_packets, tx_bytes, tx_packets) in
-                parse_proc_net_dev_bytes(&raw_bytes)
-            {
-                let iface = iface_str.as_str();
-                seen.insert(iface_str.clone());
-                let cur_ifindex = read_iface_ifindex(iface);
-
-                let recreated = self.interfaces.get(iface).is_some_and(|e| {
-                    e.ifindex.is_some() && cur_ifindex.is_some() && e.ifindex != cur_ifindex
-                });
-
-                if !recreated {
-                    if let Some(entry) = self.interfaces.get_mut(iface) {
-                        if entry.ifindex.is_none() && cur_ifindex.is_some() {
-                            entry.ifindex = cur_ifindex;
-                        }
-                        entry.last_sample_valid = true;
-                        let d_rx = rx_bytes.saturating_sub(entry.last_rx_bytes);
-                        let d_tx = tx_bytes.saturating_sub(entry.last_tx_bytes);
-                        let d_rx_pkt = rx_packets.saturating_sub(entry.last_rx_packets);
-                        let d_tx_pkt = tx_packets.saturating_sub(entry.last_tx_packets);
-                        let rx_bps = (d_rx as f64 * 8.0) / dt;
-                        let tx_bps = (d_tx as f64 * 8.0) / dt;
-
-                        entry.rx_packets_delta = d_rx_pkt;
-                        entry.tx_packets_delta = d_tx_pkt;
-
-                        // Retención de pico basada en tiempo real (3s de retención + decaimiento solo por el tiempo vencido).
-                        // Usar el delta desde `window_now` evita decaer dos veces si hubo fallos previos de `/proc/net/dev`.
-                        let peak_dt = entry
-                            .window_now
-                            .map(|prev| now.saturating_duration_since(prev).as_secs_f64())
-                            .unwrap_or(dt)
-                            .max(0.05);
-                        update_peak_hold(
-                            &mut entry.rx_peak_hold_bps,
-                            &mut entry.rx_peak_hold_until,
-                            rx_bps,
-                            now,
-                            peak_dt,
-                        );
-                        update_peak_hold(
-                            &mut entry.tx_peak_hold_bps,
-                            &mut entry.tx_peak_hold_until,
-                            tx_bps,
-                            now,
-                            peak_dt,
-                        );
-
-                        if entry.history.len() >= HISTORY_LEN {
-                            entry.history.pop_front();
-                        }
-                        let uses_wifi = entry.uses_wifi_rules();
-                        let uses_shared = entry.uses_shared_medium();
-                        let speed_origin =
-                            if entry.duplex == DuplexMode::Virtual && !entry.has_own_speed {
-                                if entry.speed_known {
-                                    match &entry.inherited_speed_source {
-                                        Some(src) => SampleSpeedOrigin::Inherited(src.clone()),
-                                        None => SampleSpeedOrigin::PendingInherited(None),
-                                    }
-                                } else {
-                                    SampleSpeedOrigin::PendingInherited(
-                                        entry.inherited_speed_source.clone(),
-                                    )
-                                }
-                            } else {
-                                SampleSpeedOrigin::OwnOrPhysical
-                            };
-                        entry.history.push_back(TrafficSample {
-                            rx_bps,
-                            tx_bps,
-                            negotiated_bps: entry.negotiated_bps,
-                            speed_known: entry.speed_known,
-                            uses_wifi_rules: uses_wifi,
-                            uses_shared_medium: uses_shared,
-                            speed_origin,
-                            dt_secs: dt,
-                            timestamp: Some(now),
-                        });
-
-                        entry.last_rx_bytes = rx_bytes;
-                        entry.last_tx_bytes = tx_bytes;
-                        entry.last_rx_packets = rx_packets;
-                        entry.last_tx_packets = tx_packets;
-                        continue;
-                    }
-                }
-
-                let mut new_iface = InterfaceData::new(
-                    iface.to_string(),
-                    rx_bytes,
-                    tx_bytes,
-                    rx_packets,
-                    tx_packets,
-                );
-                new_iface.instance_id = self.next_instance_id;
-                self.next_instance_id = self.next_instance_id.wrapping_add(1);
-                self.interfaces.insert(iface.to_string(), new_iface);
-                inserted_new = true;
-            }
-            let prev_len = self.interfaces.len();
-            self.interfaces.retain(|name, _| seen.contains(name));
-            removed_any = self.interfaces.len() < prev_len;
+            let (ins, rem) = self.ingest_proc_net_dev_bytes(&raw_bytes, now, dt);
+            inserted_new = ins;
+            removed_any = rem;
         } else {
             // Fallo leyendo /proc/net/dev: marcar lectura inválida, apagar LEDs/alertas y decaer Peak Hold
             for iface in self.interfaces.values_mut() {
@@ -944,6 +844,156 @@ impl NetworkCollector {
         if drawer_visible && self.tick_counter.is_multiple_of(2) {
             self.request_top_processes();
         }
+    }
+
+    fn ingest_proc_net_dev_bytes(
+        &mut self,
+        raw_bytes: &[u8],
+        now: BootInstant,
+        fallback_dt: f64,
+    ) -> (bool, bool) {
+        let mut inserted_new = false;
+        let mut seen = BTreeSet::new();
+        for (iface_str, counters_opt) in parse_proc_net_dev_bytes(raw_bytes) {
+            let iface = iface_str.as_str();
+            seen.insert(iface_str.clone());
+            let Some((rx_bytes, rx_packets, tx_bytes, tx_packets)) = counters_opt else {
+                // Interfaz presente pero con contadores inválidos: conservar historial,
+                // últimos contadores válidos e `instance_id`, marcando esta lectura inválida.
+                if let Some(entry) = self.interfaces.get_mut(iface) {
+                    let peak_dt = entry
+                        .window_now
+                        .map(|prev| now.saturating_duration_since(prev).as_secs_f64())
+                        .unwrap_or(fallback_dt)
+                        .max(0.05);
+                    entry.last_sample_valid = false;
+                    entry.rx_packets_delta = 0;
+                    entry.tx_packets_delta = 0;
+                    entry.is_saturated = false;
+                    update_peak_hold(
+                        &mut entry.rx_peak_hold_bps,
+                        &mut entry.rx_peak_hold_until,
+                        0.0,
+                        now,
+                        peak_dt,
+                    );
+                    update_peak_hold(
+                        &mut entry.tx_peak_hold_bps,
+                        &mut entry.tx_peak_hold_until,
+                        0.0,
+                        now,
+                        peak_dt,
+                    );
+                }
+                continue;
+            };
+
+            let cur_ifindex = read_iface_ifindex(iface);
+            let recreated = self.interfaces.get(iface).is_some_and(|e| {
+                e.ifindex.is_some() && cur_ifindex.is_some() && e.ifindex != cur_ifindex
+            });
+
+            if !recreated {
+                if let Some(entry) = self.interfaces.get_mut(iface) {
+                    if entry.ifindex.is_none() && cur_ifindex.is_some() {
+                        entry.ifindex = cur_ifindex;
+                    }
+                    let iface_dt = entry
+                        .last_counter_ts
+                        .map(|prev| now.saturating_duration_since(prev).as_secs_f64())
+                        .unwrap_or(fallback_dt)
+                        .max(0.05);
+                    entry.last_sample_valid = true;
+                    let d_rx = rx_bytes.saturating_sub(entry.last_rx_bytes);
+                    let d_tx = tx_bytes.saturating_sub(entry.last_tx_bytes);
+                    let d_rx_pkt = rx_packets.saturating_sub(entry.last_rx_packets);
+                    let d_tx_pkt = tx_packets.saturating_sub(entry.last_tx_packets);
+                    let rx_bps = (d_rx as f64 * 8.0) / iface_dt;
+                    let tx_bps = (d_tx as f64 * 8.0) / iface_dt;
+
+                    entry.rx_packets_delta = d_rx_pkt;
+                    entry.tx_packets_delta = d_tx_pkt;
+
+                    // Retención de pico basada en tiempo real (3s de retención + decaimiento solo por el tiempo vencido).
+                    // Usar el delta desde `window_now` evita decaer dos veces si hubo fallos previos de `/proc/net/dev`.
+                    let peak_dt = entry
+                        .window_now
+                        .map(|prev| now.saturating_duration_since(prev).as_secs_f64())
+                        .unwrap_or(iface_dt)
+                        .max(0.05);
+                    update_peak_hold(
+                        &mut entry.rx_peak_hold_bps,
+                        &mut entry.rx_peak_hold_until,
+                        rx_bps,
+                        now,
+                        peak_dt,
+                    );
+                    update_peak_hold(
+                        &mut entry.tx_peak_hold_bps,
+                        &mut entry.tx_peak_hold_until,
+                        tx_bps,
+                        now,
+                        peak_dt,
+                    );
+
+                    if entry.history.len() >= HISTORY_LEN {
+                        entry.history.pop_front();
+                    }
+                    let uses_wifi = entry.uses_wifi_rules();
+                    let uses_shared = entry.uses_shared_medium();
+                    let speed_origin =
+                        if entry.duplex == DuplexMode::Virtual && !entry.has_own_speed {
+                            if entry.speed_known {
+                                match &entry.inherited_speed_source {
+                                    Some(src) => SampleSpeedOrigin::Inherited(src.clone()),
+                                    None => SampleSpeedOrigin::PendingInherited(None),
+                                }
+                            } else {
+                                SampleSpeedOrigin::PendingInherited(
+                                    entry.inherited_speed_source.clone(),
+                                )
+                            }
+                        } else {
+                            SampleSpeedOrigin::OwnOrPhysical
+                        };
+                    entry.history.push_back(TrafficSample {
+                        rx_bps,
+                        tx_bps,
+                        negotiated_bps: entry.negotiated_bps,
+                        speed_known: entry.speed_known,
+                        uses_wifi_rules: uses_wifi,
+                        uses_shared_medium: uses_shared,
+                        speed_origin,
+                        dt_secs: iface_dt,
+                        timestamp: Some(now),
+                    });
+
+                    entry.last_rx_bytes = rx_bytes;
+                    entry.last_tx_bytes = tx_bytes;
+                    entry.last_rx_packets = rx_packets;
+                    entry.last_tx_packets = tx_packets;
+                    entry.last_counter_ts = Some(now);
+                    continue;
+                }
+            }
+
+            let mut new_iface = InterfaceData::new(
+                iface.to_string(),
+                rx_bytes,
+                tx_bytes,
+                rx_packets,
+                tx_packets,
+            );
+            new_iface.last_counter_ts = Some(now);
+            new_iface.instance_id = self.next_instance_id;
+            self.next_instance_id = self.next_instance_id.wrapping_add(1);
+            self.interfaces.insert(iface.to_string(), new_iface);
+            inserted_new = true;
+        }
+        let prev_len = self.interfaces.len();
+        self.interfaces.retain(|name, _| seen.contains(name));
+        let removed_any = self.interfaces.len() < prev_len;
+        (inserted_new, removed_any)
     }
 
     fn dispatch_wifi_probe(&mut self, requested_at: BootInstant) {
@@ -1871,7 +1921,10 @@ pub(crate) fn resolve_primary_phy_for_tunnels(
 
 /// Parsea el contenido en bytes de `/proc/net/dev` línea a línea, descartando de forma aislada
 /// cualquier línea con nombre de interfaz no UTF-8 válido sin invalidar el resto de las interfaces.
-pub(crate) fn parse_proc_net_dev_bytes(raw: &[u8]) -> Vec<(String, u64, u64, u64, u64)> {
+/// Para interfaces presentes con contadores malformados devuelve `None` para conservar su historial.
+pub(crate) type ProcNetDevCounters = (u64, u64, u64, u64);
+
+pub(crate) fn parse_proc_net_dev_bytes(raw: &[u8]) -> Vec<(String, Option<ProcNetDevCounters>)> {
     let mut out = Vec::new();
     for line_bytes in raw.split(|&b| b == b'\n').skip(2) {
         let Ok(line) = std::str::from_utf8(line_bytes) else {
@@ -1891,23 +1944,21 @@ pub(crate) fn parse_proc_net_dev_bytes(raw: &[u8]) -> Vec<(String, u64, u64, u64
         }
         let cols: Vec<&str> = rest.split_whitespace().collect();
         if cols.len() < 10 {
+            out.push((iface.to_string(), None));
             continue;
         }
-        let (Ok(rx_bytes), Ok(rx_packets), Ok(tx_bytes), Ok(tx_packets)) = (
+        let counters = match (
             cols[0].parse::<u64>(),
             cols[1].parse::<u64>(),
             cols[8].parse::<u64>(),
             cols[9].parse::<u64>(),
-        ) else {
-            continue;
+        ) {
+            (Ok(rx_bytes), Ok(rx_packets), Ok(tx_bytes), Ok(tx_packets)) => {
+                Some((rx_bytes, rx_packets, tx_bytes, tx_packets))
+            }
+            _ => None,
         };
-        out.push((
-            iface.to_string(),
-            rx_bytes,
-            rx_packets,
-            tx_bytes,
-            tx_packets,
-        ));
+        out.push((iface.to_string(), counters));
     }
     out
 }
@@ -3785,7 +3836,7 @@ mod tests {
             "300M sobre 400M Wi-Fi (>=65%) debe activar saturación inmediatamente en wlan_nest.10.20"
         );
 
-        // 10. B04 y B08: parse_proc_net_dev_bytes descarta líneas no UTF-8 o con contadores inválidos
+        // 10. B04, B08 y B12: parse_proc_net_dev_bytes e ingest_proc_net_dev_bytes conservan la interfaz e historial ante contadores inválidos
         let mut raw_dev = Vec::new();
         raw_dev.extend_from_slice(b"Inter-|   Receive |  Transmit\n");
         raw_dev.extend_from_slice(
@@ -3796,11 +3847,57 @@ mod tests {
         raw_dev.extend_from_slice(b"  eth1: notanumber 10 0 0 0 0 0 0 2000 20 0 0 0 0 0 0\n");
         raw_dev.extend_from_slice(b"wlp3s0: 3000 30 0 0 0 0 0 0 4000 40 0 0 0 0 0 0\n");
         let parsed = parse_proc_net_dev_bytes(&raw_dev);
-        assert_eq!(parsed.len(), 2);
-        assert_eq!(parsed[0].0, "eth0");
-        assert_eq!(parsed[1].0, "wlp3s0");
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0], ("eth0".to_string(), Some((1000, 10, 2000, 20))));
+        assert_eq!(parsed[1], ("eth1".to_string(), None));
+        assert_eq!(
+            parsed[2],
+            ("wlp3s0".to_string(), Some((3000, 30, 4000, 40)))
+        );
 
-        // 11. B07: PendingInherited(None) sin ancestro al tomar la muestra no adopta Wi-Fi aparecido después
+        let mut b12_col = NetworkCollector::new();
+        b12_col.interfaces.clear();
+        let dev_hdr = "Inter-|   Receive |  Transmit\n face |bytes packets errs drop fifo frame compressed multicast|bytes packets\n";
+        let dev_t0 = format!("{dev_hdr}  eth_b12: 1000000 10 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n");
+        let dev_t1 = format!("{dev_hdr}  eth_b12: 1125000 20 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n");
+        let dev_bad = format!("{dev_hdr}  eth_b12: badval 20 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n");
+        let dev_t3 = format!("{dev_hdr}  eth_b12: 1375000 40 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n");
+        let b12_t0 = t1 - Duration::from_secs(3);
+        let b12_t1 = t1 - Duration::from_secs(2);
+        let b12_t2 = t1 - Duration::from_secs(1);
+        let b12_t3 = t1;
+        b12_col.ingest_proc_net_dev_bytes(dev_t0.as_bytes(), b12_t0, 1.0);
+        let orig_id = b12_col.interfaces.get("eth_b12").unwrap().instance_id;
+        b12_col.ingest_proc_net_dev_bytes(dev_t1.as_bytes(), b12_t1, 1.0);
+        assert_eq!(
+            b12_col
+                .interfaces
+                .get("eth_b12")
+                .unwrap()
+                .history
+                .back()
+                .unwrap()
+                .rx_bps,
+            1_000_000.0
+        );
+        // Lectura inválida en t2: conserva la interfaz, instance_id, contadores e historial
+        let (_, removed_bad) = b12_col.ingest_proc_net_dev_bytes(dev_bad.as_bytes(), b12_t2, 1.0);
+        assert!(
+            !removed_bad,
+            "Una lectura con contadores inválidos no debe eliminar la interfaz"
+        );
+        let e_bad = b12_col.interfaces.get("eth_b12").unwrap();
+        assert_eq!(e_bad.instance_id, orig_id);
+        assert!(!e_bad.last_sample_valid);
+        assert_eq!(e_bad.last_rx_bytes, 1_125_000);
+        // Al recuperarse en t3 (+2s desde t1, +250000 bytes => 1_000_000 bps), no hay pico ficticio
+        b12_col.ingest_proc_net_dev_bytes(dev_t3.as_bytes(), b12_t3, 1.0);
+        let e_rec = b12_col.interfaces.get("eth_b12").unwrap();
+        assert_eq!(e_rec.instance_id, orig_id);
+        assert!(e_rec.last_sample_valid);
+        assert!((e_rec.history.back().unwrap().rx_bps - 1_000_000.0).abs() < 1.0);
+
+        // 11. B07 y B13: PendingInherited(None) sin ancestro al tomar la muestra no adopta Wi-Fi aparecido después
         let mut b07_col = NetworkCollector::new();
         b07_col.interfaces.clear();
         let mut b07_wifi = InterfaceData::new("wlan_b07".to_string(), 0, 0, 0, 0);
@@ -3810,6 +3907,17 @@ mod tests {
         b07_wifi.speed_known = false;
         b07_wifi.instance_id = 1;
         b07_wifi.last_sample_valid = true;
+        b07_wifi.history.push_back(TrafficSample {
+            rx_bps: 50_000_000.0,
+            tx_bps: 0.0,
+            negotiated_bps: 100_000_000.0,
+            speed_known: false,
+            uses_wifi_rules: true,
+            uses_shared_medium: true,
+            speed_origin: SampleSpeedOrigin::OwnOrPhysical,
+            dt_secs: 1.0,
+            timestamp: Some(t1),
+        });
         b07_col.interfaces.insert("wlan_b07".to_string(), b07_wifi);
         let mut b07_tun = InterfaceData::new("tun_b07".to_string(), 0, 0, 0, 0);
         b07_tun.is_up = true;
@@ -3832,6 +3940,18 @@ mod tests {
         let iw_b07 =
             "Connected to aa:bb:cc\n\tSSID: Casa\n\ttx bitrate: 300.0 MBit/s\n".to_string();
         b07_col.apply_wifi_link_results(t1, vec![("wlan_b07".to_string(), Some(1), Some(iw_b07))]);
+        let b07_wifi_sample = b07_col
+            .interfaces
+            .get("wlan_b07")
+            .unwrap()
+            .history
+            .back()
+            .unwrap();
+        assert!(
+            b07_wifi_sample.speed_known,
+            "La placa física wlan_b07 debe actualizar su muestra histórica en t1"
+        );
+        assert_eq!(b07_wifi_sample.negotiated_bps, 300_000_000.0);
         let b07_sample = b07_col
             .interfaces
             .get("tun_b07")
@@ -3841,7 +3961,7 @@ mod tests {
             .unwrap();
         assert!(
             !b07_sample.speed_known,
-            "PendingInherited(None) debe conservar speed_known=false"
+            "PendingInherited(None) debe conservar speed_known=false incluso cuando historical_wifi_updates está poblado"
         );
         assert_eq!(b07_sample.negotiated_bps, 100_000_000.0);
 
