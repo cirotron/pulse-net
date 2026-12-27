@@ -111,7 +111,7 @@ pnet [OPCIONES] [INTERFAZ]
 
 | Opción / Argumento | Descripción |
 | :--- | :--- |
-| `[INTERFAZ]` | Opcional: iniciar mostrando únicamente esa interfaz (ej. `wlp3s0`, `enp0s31f6`; las interfaces excluidas `lo`, `veth*`, `br-*` y `docker*` figurarán como «no encontrada» aunque existan) |
+| `[INTERFAZ]` | Opcional: iniciar mostrando únicamente esa interfaz (ej. `wlp3s0`, `enp0s31f6`; las interfaces excluidas `lo`, `veth*`, `br-*` y `docker*` figurarán como «no disponible» aunque existan) |
 | `--minimal` | Iniciar en modo minimalista puro (sin LEDs, peak hold, cajón de procesos, alerta de saturación ni crosshair) |
 | `-a`, `--all` | Mostrar todas las interfaces detectadas, incluyendo inactivas `DOWN` (excluye siempre `lo`, `veth*`, `br-*` y `docker*`) |
 | `-i`, `--isp <MBPS>` | Fijar el 100% de la escala al ancho de banda ISP en Mbps (ej. `--isp 300`) |

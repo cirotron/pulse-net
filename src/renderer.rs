@@ -615,20 +615,18 @@ impl PulseNetRenderer {
         }
 
         if interfaces.is_empty() {
-            let empty_txt = if filter_label.contains("no disponible") {
-                self.fit_text_to_width(
-                    &format!("Interfaz no disponible: {}", filter_label),
-                    13.0,
-                    (w - 40.0).max(80.0),
-                )
+            let max_msg_w = (w - 40.0).max(80.0);
+            let raw_empty = if filter_label.contains("no disponible") {
+                format!("Interfaz {}", filter_label)
             } else {
                 "No hay interfaces de red activas para mostrar.".to_string()
             };
+            let empty_txt = self.fit_text_to_width(&raw_empty, 14.0, max_msg_w);
             self.draw_text(
                 &empty_txt,
                 20.0,
                 TOP_BAR_HEIGHT + 30.0,
-                15.0,
+                14.0,
                 pal.text_primary,
             );
         } else {
