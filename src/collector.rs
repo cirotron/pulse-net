@@ -974,10 +974,7 @@ impl NetworkCollector {
             } else {
                 iface.is_up = sysfs_up;
                 iface.has_own_speed = false;
-                if should_trust_sysfs_speed(
-                    is_tun_device(&iface.name),
-                    has_tun_lower_port(&iface.name),
-                ) {
+                if !has_synthetic_speed_in_hierarchy(Path::new("/sys/class/net"), &iface.name) {
                     let speed_str =
                         fs::read_to_string(format!("/sys/class/net/{}/speed", iface.name))
                             .unwrap_or_default();
@@ -1708,24 +1705,45 @@ fn is_tun_device(name: &str) -> bool {
     Path::new(&format!("/sys/class/net/{}/tun_flags", name)).exists()
 }
 
-/// Comprueba si un bridge o interfaz agregada contiene algún puerto inferior TUN/TAP (ej. `vnet0` en `virbr0`),
-/// cuya velocidad sintética de 10 Gbps contaminaría `/sys/class/net/<br>/speed`.
-fn has_tun_lower_port(name: &str) -> bool {
-    if let Ok(entries) = fs::read_dir(format!("/sys/class/net/{}", name)) {
-        for entry in entries.flatten() {
-            if let Some(fname) = entry.file_name().to_str() {
-                if let Some(port) = fname.strip_prefix("lower_") {
-                    if is_tun_device(port) {
-                        return true;
-                    }
-                }
-            }
+/// Detecta si una interfaz en `sysfs_root` corresponde a un dispositivo con velocidad sintética
+/// de 10 Gbps (TUN/TAP con `tun_flags` o `veth`, incluyendo `veth` con nombre personalizado).
+fn is_synthetic_speed_device_in_sysfs(sysfs_root: &Path, name: &str) -> bool {
+    let iface_dir = sysfs_root.join(name);
+    if iface_dir.join("tun_flags").exists() || name.starts_with("veth") {
+        return true;
+    }
+    if let Ok(uevent) = fs::read_to_string(iface_dir.join("uevent")) {
+        if uevent.lines().any(|l| l.trim() == "DEVTYPE=veth") {
+            return true;
         }
     }
-    if let Ok(entries) = fs::read_dir(format!("/sys/class/net/{}/brif", name)) {
-        for entry in entries.flatten() {
-            if let Some(port) = entry.file_name().to_str() {
-                if is_tun_device(port) {
+    // Heurística para veth con nombre personalizado (ej. contenedores LXC/Podman):
+    // interfaz virtual sin device/bridge/bonding/lower_* cuyo `iflink` apunta a otro índice (`!= ifindex`).
+    if iface_dir.is_dir()
+        && !name.contains('.')
+        && !iface_dir.join("device").exists()
+        && !iface_dir.join("bridge").exists()
+        && !iface_dir.join("bonding").exists()
+    {
+        let has_lower = fs::read_dir(&iface_dir)
+            .ok()
+            .map(|rd| {
+                rd.flatten().any(|e| {
+                    e.file_name()
+                        .to_str()
+                        .is_some_and(|s| s.starts_with("lower_"))
+                })
+            })
+            .unwrap_or(false);
+        if !has_lower {
+            let ifindex = fs::read_to_string(iface_dir.join("ifindex"))
+                .ok()
+                .and_then(|s| s.trim().parse::<u32>().ok());
+            let iflink = fs::read_to_string(iface_dir.join("iflink"))
+                .ok()
+                .and_then(|s| s.trim().parse::<u32>().ok());
+            if let (Some(idx), Some(lnk)) = (ifindex, iflink) {
+                if idx != lnk {
                     return true;
                 }
             }
@@ -1734,8 +1752,48 @@ fn has_tun_lower_port(name: &str) -> bool {
     false
 }
 
-pub(crate) fn should_trust_sysfs_speed(is_tun: bool, has_tun_lower: bool) -> bool {
-    !is_tun && !has_tun_lower
+/// Comprueba recursivamente (hasta profundidad 8) si `name` o alguno de sus puertos/ancestros inferiores
+/// (`lower_*` o `brif/*`, ej. `br0.10 -> br0 -> vnet0` o `lxdbr0 -> veth*`) es un dispositivo TUN/TAP o `veth`,
+/// cuya velocidad sintética de 10 Gbps contaminaría `/sys/class/net/<iface>/speed`.
+pub(crate) fn has_synthetic_speed_in_hierarchy(sysfs_root: &Path, name: &str) -> bool {
+    let mut visited: BTreeSet<String> = BTreeSet::new();
+    let mut frontier: Vec<String> = vec![name.to_string()];
+    visited.insert(name.to_string());
+
+    for _ in 0..=8 {
+        if frontier.is_empty() {
+            break;
+        }
+        let mut next_frontier: Vec<String> = Vec::new();
+        for cur in &frontier {
+            if is_synthetic_speed_device_in_sysfs(sysfs_root, cur) {
+                return true;
+            }
+            let cur_dir = sysfs_root.join(cur);
+            if let Ok(entries) = fs::read_dir(&cur_dir) {
+                for entry in entries.flatten() {
+                    if let Some(fname) = entry.file_name().to_str() {
+                        if let Some(port) = fname.strip_prefix("lower_") {
+                            if visited.insert(port.to_string()) {
+                                next_frontier.push(port.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            if let Ok(entries) = fs::read_dir(cur_dir.join("brif")) {
+                for entry in entries.flatten() {
+                    if let Some(port) = entry.file_name().to_str() {
+                        if visited.insert(port.to_string()) {
+                            next_frontier.push(port.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        frontier = next_frontier;
+    }
+    false
 }
 
 /// Decodifica secuencias escapadas `\xHH` y `\\` que imprime `iw` para SSIDs con UTF-8 (ñ, tildes, emojis)
@@ -3250,12 +3308,49 @@ mod tests {
         assert_eq!(format_bps(999_960.0), "1.00 Mbps");
         assert_eq!(format_bps(999.6), "1.0 Kbps");
 
-        // 8. Bridge con puerto TUN/TAP (ej. virbr0 + vnet0) no debe confiar en su sysfs/speed sintético
-        assert!(!should_trust_sysfs_speed(true, false));
-        assert!(!should_trust_sysfs_speed(false, true));
-        assert!(should_trust_sysfs_speed(false, false));
-        // Si br_vm tiene vnet0 (desconocido) + eth1 (1G), hereda 1G de eth1;
-        // si virbr0 solo tiene vnet0 (desconocido), queda con velocidad None (fallback desconocido).
+        // 8. Jerarquía real en sysfs temporal: VLAN sobre bridge con TAP (br0.10 -> br0 -> vnet0),
+        //    bridge de contenedores con veth (lxdbr0 -> veth_c0 y podman0 -> custom_veth) vs bridge físico puro.
+        let tmp_sysfs =
+            std::env::temp_dir().join(format!("pulse_net_sysfs_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_sysfs);
+        // br0.10 -> lower_br0 -> brif/vnet0 (tun_flags)
+        fs::create_dir_all(tmp_sysfs.join("br0.10/lower_br0")).unwrap();
+        fs::create_dir_all(tmp_sysfs.join("br0/brif/vnet0")).unwrap();
+        fs::create_dir_all(tmp_sysfs.join("vnet0")).unwrap();
+        fs::write(tmp_sysfs.join("vnet0/tun_flags"), "0x1002\n").unwrap();
+        // lxdbr0 -> brif/veth1234
+        fs::create_dir_all(tmp_sysfs.join("lxdbr0/brif/veth1234")).unwrap();
+        fs::create_dir_all(tmp_sysfs.join("veth1234")).unwrap();
+        // podman0 -> brif/lxc_peer (veth con nombre personalizado: sin device/lower_*, iflink != ifindex)
+        fs::create_dir_all(tmp_sysfs.join("podman0/brif/lxc_peer")).unwrap();
+        fs::create_dir_all(tmp_sysfs.join("lxc_peer")).unwrap();
+        fs::write(tmp_sysfs.join("lxc_peer/ifindex"), "12\n").unwrap();
+        fs::write(tmp_sysfs.join("lxc_peer/iflink"), "13\n").unwrap();
+        // br_phys -> brif/eth_phys (física con /device)
+        fs::create_dir_all(tmp_sysfs.join("br_phys/brif/eth_phys")).unwrap();
+        fs::create_dir_all(tmp_sysfs.join("eth_phys/device")).unwrap();
+
+        assert!(has_synthetic_speed_in_hierarchy(&tmp_sysfs, "vnet0"));
+        assert!(has_synthetic_speed_in_hierarchy(&tmp_sysfs, "br0"));
+        assert!(
+            has_synthetic_speed_in_hierarchy(&tmp_sysfs, "br0.10"),
+            "VLAN sobre bridge con TAP debe detectar vnet0 recursivamente"
+        );
+        assert!(
+            has_synthetic_speed_in_hierarchy(&tmp_sysfs, "lxdbr0"),
+            "Bridge con veth debe ignorar su speed sintético"
+        );
+        assert!(
+            has_synthetic_speed_in_hierarchy(&tmp_sysfs, "podman0"),
+            "Bridge con veth de nombre personalizado debe ignorar su speed sintético"
+        );
+        assert!(
+            !has_synthetic_speed_in_hierarchy(&tmp_sysfs, "br_phys"),
+            "Bridge con solo puertos físicos sí puede confiar en sysfs/speed"
+        );
+        let _ = fs::remove_dir_all(&tmp_sysfs);
+
+        // Herencia: br_vm (vnet0 desconocido + eth1 1G) hereda 1G de eth1; virbr0 (solo vnet0) queda None
         parent_map.insert(
             "br_vm".to_string(),
             vec!["vnet0".to_string(), "eth1".to_string()],
