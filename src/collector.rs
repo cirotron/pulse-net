@@ -251,6 +251,16 @@ fn format_mbps_exact(mbps: f64) -> String {
     }
 }
 
+/// Origen de la velocidad negociada almacenada en una muestra histórica,
+/// distinguiendo muestras con velocidad propia/física de muestras heredadas o pendientes de herencia.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum SampleSpeedOrigin {
+    #[default]
+    OwnOrPhysical,
+    Inherited(String),
+    PendingInherited,
+}
+
 #[derive(Debug, Clone)]
 pub struct TrafficSample {
     pub rx_bps: f64,
@@ -259,7 +269,7 @@ pub struct TrafficSample {
     pub speed_known: bool,
     pub uses_wifi_rules: bool,
     pub uses_shared_medium: bool,
-    pub speed_source: Option<String>,
+    pub speed_origin: SampleSpeedOrigin,
     pub dt_secs: f64,
     pub timestamp: Option<BootInstant>,
 }
@@ -315,7 +325,7 @@ impl InterfaceData {
                 speed_known: false,
                 uses_wifi_rules: false,
                 uses_shared_medium: false,
-                speed_source: None,
+                speed_origin: SampleSpeedOrigin::OwnOrPhysical,
                 dt_secs: 0.0,
                 timestamp: None,
             });
@@ -776,34 +786,16 @@ impl NetworkCollector {
         let mut removed_any = false;
         let mut proc_read_ok = false;
 
-        // Leer /proc/net/dev antes de avanzar last_sample_time para no falsear dt ante fallos
-        if let Ok(content) = fs::read_to_string("/proc/net/dev") {
+        // Leer /proc/net/dev como bytes y parsear línea a línea (aisla nombres de interfaz no UTF-8)
+        if let Ok(raw_bytes) = fs::read("/proc/net/dev") {
             proc_read_ok = true;
             self.last_sample_time = now;
             let mut seen = BTreeSet::new();
-            for line in content.lines().skip(2) {
-                let Some((iface_raw, rest)) = line.split_once(':') else {
-                    continue;
-                };
-                let iface = iface_raw.trim();
-                if iface == "lo"
-                    || iface.starts_with("veth")
-                    || iface.starts_with("br-")
-                    || iface.starts_with("docker")
-                {
-                    continue;
-                }
-
-                let cols: Vec<&str> = rest.split_whitespace().collect();
-                if cols.len() < 10 {
-                    continue;
-                }
-                seen.insert(iface.to_string());
-
-                let rx_bytes = cols[0].parse::<u64>().unwrap_or(0);
-                let rx_packets = cols[1].parse::<u64>().unwrap_or(0);
-                let tx_bytes = cols[8].parse::<u64>().unwrap_or(0);
-                let tx_packets = cols[9].parse::<u64>().unwrap_or(0);
+            for (iface_str, rx_bytes, rx_packets, tx_bytes, tx_packets) in
+                parse_proc_net_dev_bytes(&raw_bytes)
+            {
+                let iface = iface_str.as_str();
+                seen.insert(iface_str.clone());
                 let cur_ifindex = read_iface_ifindex(iface);
 
                 let recreated = self.interfaces.get(iface).is_some_and(|e| {
@@ -853,6 +845,15 @@ impl NetworkCollector {
                         }
                         let uses_wifi = entry.uses_wifi_rules();
                         let uses_shared = entry.uses_shared_medium();
+                        let speed_origin =
+                            if entry.duplex == DuplexMode::Virtual && !entry.has_own_speed {
+                                match &entry.inherited_speed_source {
+                                    Some(src) => SampleSpeedOrigin::Inherited(src.clone()),
+                                    None => SampleSpeedOrigin::PendingInherited,
+                                }
+                            } else {
+                                SampleSpeedOrigin::OwnOrPhysical
+                            };
                         entry.history.push_back(TrafficSample {
                             rx_bps,
                             tx_bps,
@@ -860,7 +861,7 @@ impl NetworkCollector {
                             speed_known: entry.speed_known,
                             uses_wifi_rules: uses_wifi,
                             uses_shared_medium: uses_shared,
-                            speed_source: entry.inherited_speed_source.clone(),
+                            speed_origin,
                             dt_secs: dt,
                             timestamp: Some(now),
                         });
@@ -1194,10 +1195,10 @@ impl NetworkCollector {
         }
 
         if !historical_wifi_updates.is_empty() {
-            // Propagar corrección histórica usando la fuente guardada en cada muestra (`sample.speed_source`)
-            // o, si aún no existía al crearse la muestra y no tiene velocidad propia, la fuente actual.
-            // Se ejecuta ANTES de `apply_virtual_inherited_speeds(None)` y sin filtrar por `!iface.has_own_speed`
-            // para no perder muestras históricas si la interfaz adquirió velocidad propia mientras `iw` corría.
+            // Propagar corrección histórica respetando explícitamente `sample.speed_origin`:
+            // - `OwnOrPhysical`: nunca se sobrescribe aunque cambie la topología mientras `iw` corre.
+            // - `Inherited(src)`: se corrige si `src` coincide con la placa Wi-Fi que respondió.
+            // - `PendingInherited`: se corrige si la fuente vigente actual coincide con esa placa.
             for iface in self.interfaces.values_mut() {
                 if iface.duplex == DuplexMode::Virtual {
                     let current_src = if !iface.has_own_speed {
@@ -1211,22 +1212,23 @@ impl NetworkCollector {
                         .rev()
                         .find(|s| s.timestamp == Some(requested_at))
                     {
-                        let matched = sample
-                            .speed_source
-                            .as_deref()
-                            .or(current_src.as_deref())
-                            .and_then(|src| {
-                                historical_wifi_updates
-                                    .get(src)
-                                    .copied()
-                                    .map(|(bps, known)| (src.to_string(), bps, known))
-                            });
+                        let target_src: Option<&str> = match &sample.speed_origin {
+                            SampleSpeedOrigin::OwnOrPhysical => None,
+                            SampleSpeedOrigin::Inherited(src) => Some(src.as_str()),
+                            SampleSpeedOrigin::PendingInherited => current_src.as_deref(),
+                        };
+                        let matched = target_src.and_then(|src| {
+                            historical_wifi_updates
+                                .get(src)
+                                .copied()
+                                .map(|(bps, known)| (src.to_string(), bps, known))
+                        });
                         if let Some((src, bps, known)) = matched {
                             sample.negotiated_bps = bps;
                             sample.speed_known = known;
                             sample.uses_wifi_rules = true;
                             sample.uses_shared_medium = true;
-                            sample.speed_source = Some(src);
+                            sample.speed_origin = SampleSpeedOrigin::Inherited(src);
                         }
                     }
                 }
@@ -1237,8 +1239,8 @@ impl NetworkCollector {
             self.apply_virtual_inherited_speeds(None);
         }
         if !historical_wifi_updates.is_empty() || any_newer_probe {
-            // Para virtuales que recién descubrieron su vínculo Wi-Fi en esta respuesta (tenían speed_source=None),
-            // propagar también la corrección histórica si su fuente actual coincide con la placa que respondió.
+            // Para virtuales que recién descubrieron su vínculo Wi-Fi en esta respuesta (tenían `PendingInherited`),
+            // propagar la corrección histórica si su fuente actual coincide con la placa que respondió.
             for iface in self.interfaces.values_mut() {
                 if iface.duplex == DuplexMode::Virtual && !iface.has_own_speed {
                     if let Some(src) = iface.inherited_speed_source.clone() {
@@ -1251,12 +1253,12 @@ impl NetworkCollector {
                                 .rev()
                                 .find(|s| s.timestamp == Some(requested_at))
                             {
-                                if sample.speed_source.is_none() {
+                                if sample.speed_origin == SampleSpeedOrigin::PendingInherited {
                                     sample.negotiated_bps = bps;
                                     sample.speed_known = known;
                                     sample.uses_wifi_rules = uses_wifi;
                                     sample.uses_shared_medium = uses_shared;
-                                    sample.speed_source = Some(src);
+                                    sample.speed_origin = SampleSpeedOrigin::Inherited(src);
                                 }
                             }
                         }
@@ -1408,7 +1410,14 @@ impl NetworkCollector {
                         sample.speed_known = iface.speed_known;
                         sample.uses_wifi_rules = uses_wifi;
                         sample.uses_shared_medium = uses_shared;
-                        sample.speed_source = iface.inherited_speed_source.clone();
+                        sample.speed_origin = if iface.has_own_speed {
+                            SampleSpeedOrigin::OwnOrPhysical
+                        } else {
+                            match &iface.inherited_speed_source {
+                                Some(src) => SampleSpeedOrigin::Inherited(src.clone()),
+                                None => SampleSpeedOrigin::PendingInherited,
+                            }
+                        };
                     }
                 }
             }
@@ -1745,6 +1754,45 @@ pub(crate) fn resolve_primary_phy_for_tunnels(
         .map(|(_, _, d)| *d)
         .filter(|d| *d != DuplexMode::Virtual);
     (fastest_phy, fallback_dup)
+}
+
+/// Parsea el contenido en bytes de `/proc/net/dev` línea a línea, descartando de forma aislada
+/// cualquier línea con nombre de interfaz no UTF-8 válido sin invalidar el resto de las interfaces.
+pub(crate) fn parse_proc_net_dev_bytes(raw: &[u8]) -> Vec<(String, u64, u64, u64, u64)> {
+    let mut out = Vec::new();
+    for line_bytes in raw.split(|&b| b == b'\n').skip(2) {
+        let Ok(line) = std::str::from_utf8(line_bytes) else {
+            continue;
+        };
+        let Some((iface_raw, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let iface = iface_raw.trim();
+        if iface.is_empty()
+            || iface == "lo"
+            || iface.starts_with("veth")
+            || iface.starts_with("br-")
+            || iface.starts_with("docker")
+        {
+            continue;
+        }
+        let cols: Vec<&str> = rest.split_whitespace().collect();
+        if cols.len() < 10 {
+            continue;
+        }
+        let rx_bytes = cols[0].parse::<u64>().unwrap_or(0);
+        let rx_packets = cols[1].parse::<u64>().unwrap_or(0);
+        let tx_bytes = cols[8].parse::<u64>().unwrap_or(0);
+        let tx_packets = cols[9].parse::<u64>().unwrap_or(0);
+        out.push((
+            iface.to_string(),
+            rx_bytes,
+            rx_packets,
+            tx_bytes,
+            tx_packets,
+        ));
+    }
+    out
 }
 
 fn read_iface_ifindex(name: &str) -> Option<u32> {
@@ -2250,7 +2298,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: false,
             uses_shared_medium: false,
-            speed_source: None,
+            speed_origin: SampleSpeedOrigin::OwnOrPhysical,
             dt_secs: 1.0,
             timestamp: Some(t0),
         });
@@ -2262,7 +2310,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: false,
             uses_shared_medium: false,
-            speed_source: None,
+            speed_origin: SampleSpeedOrigin::OwnOrPhysical,
             dt_secs: 1.0,
             timestamp: Some(t0 + Duration::from_secs(305)),
         });
@@ -2274,7 +2322,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: false,
             uses_shared_medium: false,
-            speed_source: None,
+            speed_origin: SampleSpeedOrigin::OwnOrPhysical,
             dt_secs: 9.0,
             timestamp: Some(t0 + Duration::from_secs(314)),
         });
@@ -2344,7 +2392,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: true,
             uses_shared_medium: true,
-            speed_source: None,
+            speed_origin: SampleSpeedOrigin::OwnOrPhysical,
             dt_secs: 1.0,
             timestamp: Some(now),
         });
@@ -2376,7 +2424,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: false,
             uses_shared_medium: false,
-            speed_source: None,
+            speed_origin: SampleSpeedOrigin::OwnOrPhysical,
             dt_secs: 1.0,
             timestamp: Some(now),
         });
@@ -2394,7 +2442,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: false,
             uses_shared_medium: false,
-            speed_source: None,
+            speed_origin: SampleSpeedOrigin::OwnOrPhysical,
             dt_secs: 1.0,
             timestamp: Some(now + Duration::from_secs(1)),
         });
@@ -2461,7 +2509,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: true,
             uses_shared_medium: true,
-            speed_source: None,
+            speed_origin: SampleSpeedOrigin::OwnOrPhysical,
             dt_secs: 1.0,
             timestamp: Some(t1),
         });
@@ -2472,7 +2520,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: true,
             uses_shared_medium: true,
-            speed_source: None,
+            speed_origin: SampleSpeedOrigin::OwnOrPhysical,
             dt_secs: 1.0,
             timestamp: Some(t2),
         });
@@ -2600,7 +2648,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: false,
             uses_shared_medium: false,
-            speed_source: None,
+            speed_origin: SampleSpeedOrigin::OwnOrPhysical,
             dt_secs: 1.0,
             timestamp: Some(now),
         });
@@ -2664,7 +2712,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: false,
             uses_shared_medium: false,
-            speed_source: None,
+            speed_origin: SampleSpeedOrigin::OwnOrPhysical,
             dt_secs: 1.0,
             timestamp: Some(now),
         });
@@ -2787,7 +2835,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: true,
             uses_shared_medium: true,
-            speed_source: None,
+            speed_origin: SampleSpeedOrigin::OwnOrPhysical,
             dt_secs: 1.0,
             timestamp: Some(now),
         };
@@ -2816,7 +2864,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: false,
             uses_shared_medium: false,
-            speed_source: None,
+            speed_origin: SampleSpeedOrigin::OwnOrPhysical,
             dt_secs: 1.0,
             timestamp: Some(now),
         });
@@ -2877,7 +2925,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: false,
             uses_shared_medium: false,
-            speed_source: None,
+            speed_origin: SampleSpeedOrigin::OwnOrPhysical,
             dt_secs: 1.0,
             timestamp: Some(now),
         };
@@ -2898,7 +2946,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: false,
             uses_shared_medium: false, // tomada en Ethernet Full-Duplex -> pico es max=90M, no 180M
-            speed_source: None,
+            speed_origin: SampleSpeedOrigin::OwnOrPhysical,
             dt_secs: 1.0,
             timestamp: Some(now),
         });
@@ -2943,7 +2991,7 @@ mod tests {
             speed_known: false,
             uses_wifi_rules: true,
             uses_shared_medium: true,
-            speed_source: None,
+            speed_origin: SampleSpeedOrigin::OwnOrPhysical,
             dt_secs: 1.0,
             timestamp: Some(now),
         });
@@ -3000,7 +3048,7 @@ mod tests {
                 speed_known: true,
                 uses_wifi_rules: true,
                 uses_shared_medium: true,
-                speed_source: None,
+                speed_origin: SampleSpeedOrigin::OwnOrPhysical,
                 dt_secs: 1.0,
                 timestamp: Some(t_old),
             });
@@ -3013,7 +3061,7 @@ mod tests {
                 speed_known: true,
                 uses_wifi_rules: true,
                 uses_shared_medium: true,
-                speed_source: None,
+                speed_origin: SampleSpeedOrigin::OwnOrPhysical,
                 dt_secs: 1.0,
                 timestamp: Some(t_old),
             });
@@ -3051,7 +3099,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: true,
             uses_shared_medium: true,
-            speed_source: None,
+            speed_origin: SampleSpeedOrigin::OwnOrPhysical,
             dt_secs: 1.0,
             timestamp: Some(t_old),
         });
@@ -3098,7 +3146,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: true,
             uses_shared_medium: true,
-            speed_source: None,
+            speed_origin: SampleSpeedOrigin::OwnOrPhysical,
             dt_secs: 1.0,
             timestamp: Some(t1),
         });
@@ -3121,7 +3169,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: true,
             uses_shared_medium: true,
-            speed_source: Some("wlp3s0".to_string()),
+            speed_origin: SampleSpeedOrigin::Inherited("wlp3s0".to_string()),
             dt_secs: 1.0,
             timestamp: Some(t1),
         });
@@ -3293,7 +3341,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: false,
             uses_shared_medium: false,
-            speed_source: None,
+            speed_origin: SampleSpeedOrigin::OwnOrPhysical,
             dt_secs: 1.0,
             timestamp: Some(t1),
         });
@@ -3486,5 +3534,44 @@ mod tests {
         );
         assert_eq!(virbr_spd, None);
         assert_eq!(virbr_dup, None);
+
+        // 9. B02: Una muestra con SampleSpeedOrigin::OwnOrPhysical nunca debe ser sobrescrita
+        //    por una respuesta tardía de iw aunque luego la virtual pierda su velocidad propia.
+        if let Some(ts_mut) = collector.interfaces.get_mut("tailscale0") {
+            ts_mut.has_own_speed = false;
+            ts_mut.inherited_speed_source = Some("wlp3s0".to_string());
+            let back = ts_mut.history.back_mut().unwrap();
+            back.negotiated_bps = 400_000_000.0;
+            back.speed_known = true;
+            back.speed_origin = SampleSpeedOrigin::OwnOrPhysical;
+        }
+        let iw_90 = "Connected to aa:bb:cc\n\tSSID: Casa\n\ttx bitrate: 90.0 MBit/s\n".to_string();
+        collector.apply_wifi_link_results(t1, vec![("wlp3s0".to_string(), Some(1), Some(iw_90))]);
+        assert_eq!(
+            collector
+                .interfaces
+                .get("tailscale0")
+                .unwrap()
+                .history
+                .back()
+                .unwrap()
+                .negotiated_bps,
+            400_000_000.0,
+            "Muestra OwnOrPhysical no debe sobrescribirse por respuesta tardía de iw"
+        );
+
+        // 10. B04: parse_proc_net_dev_bytes descarta líneas con nombres no UTF-8 sin perder las válidas
+        let mut raw_dev = Vec::new();
+        raw_dev.extend_from_slice(b"Inter-|   Receive |  Transmit\n");
+        raw_dev.extend_from_slice(
+            b" face |bytes packets errs drop fifo frame compressed multicast|bytes packets\n",
+        );
+        raw_dev.extend_from_slice(b"  eth0: 1000 10 0 0 0 0 0 0 2000 20 0 0 0 0 0 0\n");
+        raw_dev.extend_from_slice(b"  bad\xff: 999 9 0 0 0 0 0 0 999 9 0 0 0 0 0 0\n");
+        raw_dev.extend_from_slice(b"wlp3s0: 3000 30 0 0 0 0 0 0 4000 40 0 0 0 0 0 0\n");
+        let parsed = parse_proc_net_dev_bytes(&raw_dev);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].0, "eth0");
+        assert_eq!(parsed[1].0, "wlp3s0");
     }
 }

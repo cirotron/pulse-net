@@ -45,7 +45,7 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
    - El techo del 100% refleja la capacidad negociada del enlace (PHY negociado o Goodput estimado al 65% en Wi-Fi, con fallback a `100 Mbps` si falta telemetría del driver/`iw` —`65 Mbps` efectivos en Wi-Fi con modo Goodput—) o el ancho contratado al ISP. Al hacer clic en el eje Y se despliega un selector con presets (50 a 1000 Mbps) y **entrada manual de Mbps ($0.1$ a $10\,000\,000$) por teclado** confirmada con `Enter`.
 
 2. **Aislamiento de Interfaz por Doble Clic:**
-   - Hacer doble clic sobre cualquier gráfico oculta el resto y redimensiona automáticamente la ventana al alto exacto de esa tarjeta (sin estirar el gráfico). Un segundo doble clic restaura todas las interfaces activas.
+   - Hacer doble clic sobre cualquier gráfico oculta el resto y redimensiona automáticamente la ventana al alto exacto de esa tarjeta (sin estirar el gráfico). Un segundo doble clic restaura la vista completa (incluidas las inactivas si estaban habilitadas con `I`).
 
 3. **Gráfico Simétrico Opuesto (`wmnet` X11 style — Tecla `O`):**
    - En lugar de superponer RX y TX sobre el mismo suelo, RX (bajada) ocupa la mitad superior desde el techo hacia el centro, y TX (subida) ocupa la mitad inferior desde el suelo hacia el centro sin solaparse jamás, permitiendo una lectura instantánea de asimetría o saturación.
@@ -69,7 +69,7 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
    - Mapeo matemático $\log_{10}$ (piso 1 Kbps) con marcas de red de 1 Kbps a 1 Gbps en estilo clásico (y en estilo `wmnet`, `10 Kbps`, `1 Mbps` y `100 Mbps` por mitad cuando hay margen vertical suficiente sin pisar la línea central del 100%, por lo que `100 Mbps` aparece por encima de ~1,48 Gbps en altura estándar), permitiendo visualizar simultáneamente micro-tráfico (SSH, DNS, pings) junto a descargas masivas.
 
 10. **Cajón de Procesos y Conexiones Activas (Windows Resource Monitor `resmon` — Tecla `P`):**
-    - Panel inferior desplegable que consulta sockets activos en segundo plano (`ss -tupn`, mapeados por interfaz vía `ip`), ordenándolos por `ESTAB` y cola activa (`Recv-Q + Send-Q`) y filtrándolos por interfaz cuando hay una sola tarjeta visible. Sin privilegios de `root`, Linux oculta el nombre y PID de procesos de otros usuarios (mostrados como `desconocido`).
+    - Panel inferior desplegable que consulta sockets activos en segundo plano (`ss -tupn`, asociados heurísticamente a cada interfaz por dirección IP local vía `ip`), ordenándolos por `ESTAB` y cola activa (`Recv-Q + Send-Q`) y filtrándolos por interfaz cuando hay una sola tarjeta visible (marcando con `~` las conexiones cuya IP local está asignada a varias interfaces). Sin privilegios de `root`, Linux oculta el nombre y PID de procesos de otros usuarios (mostrados como `desconocido`).
 
 11. **Capturas PNG Nativas y Menú Contextual (Tecla `S` / `F12` o Clic Derecho):**
     - Guarda una captura limpia de la ventana en formato `.png` directamente desde el framebuffer en memoria (`tiny-skia`, sin subprocesos externos) en `$XDG_PICTURES_DIR` (o `~/Imágenes` / `~/Pictures` / `$HOME`), con nombre `pulse-net_YYYY-MM-DD_HH-MM-SS.png`, aviso temporal en ventana y ruta impresa por `stdout`. El menú contextual con clic derecho ofrece acceso rápido a la captura y a los modos principales.

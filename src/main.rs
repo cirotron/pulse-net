@@ -484,10 +484,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 Some((cx, cy)),
                                 screen.height_in_pixels,
                             );
-                            max_win_h = (mon_h as u32)
+                            let new_max_h = (mon_h as u32)
                                 .saturating_sub(60)
                                 .max(260)
                                 .min(u16::MAX as u32);
+                            if new_max_h != max_win_h {
+                                max_win_h = new_max_h;
+                                if !is_mini_desklet {
+                                    let min_h =
+                                        ideal_window_height(1, collector.show_top_processes)
+                                            .min(max_win_h);
+                                    set_window_min_size(&conn, win_id, NORMAL_MIN_WIDTH, min_h)?;
+                                    if cur_h > max_win_h {
+                                        cur_h = max_win_h;
+                                        saved_normal_size.1 = cur_h;
+                                        renderer.resize(cur_w, cur_h);
+                                        conn.configure_window(
+                                            win_id,
+                                            &ConfigureWindowAux::new().width(cur_w).height(cur_h),
+                                        )?;
+                                        conn.flush()?;
+                                        needs_redraw = true;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1247,12 +1267,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if let Some(iface) = source_map.get(name) {
                         (vec![iface], format!("Solo {}", name))
                     } else if is_mini_desklet {
-                        (Vec::new(), format!("{} (no encontrada)", name))
+                        (Vec::new(), format!("{} (no disponible)", name))
                     } else {
-                        (
-                            all_ordered,
-                            format!("{} (no encontrada, mostrando todas)", name),
-                        )
+                        (Vec::new(), format!("{} (no disponible — A: todas)", name))
                     }
                 }
             };

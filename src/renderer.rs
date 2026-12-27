@@ -615,8 +615,17 @@ impl PulseNetRenderer {
         }
 
         if interfaces.is_empty() {
+            let empty_txt = if filter_label.contains("no disponible") {
+                self.fit_text_to_width(
+                    &format!("Interfaz no disponible: {}", filter_label),
+                    13.0,
+                    (w - 40.0).max(80.0),
+                )
+            } else {
+                "No hay interfaces de red activas para mostrar.".to_string()
+            };
             self.draw_text(
-                "No hay interfaces de red activas para mostrar.",
+                &empty_txt,
                 20.0,
                 TOP_BAR_HEIGHT + 30.0,
                 15.0,
@@ -1600,7 +1609,7 @@ impl PulseNetRenderer {
                             })
                     });
 
-                    if let Some((sample_idx, sample, age_s, _)) = matched {
+                    if let Some((_, sample, age_s, _)) = matched {
                         let sec_ago = age_s.round() as u64;
                         let sample_ceil = iface.sample_ceiling_bps(scale_mode, sample);
                         let ceil_changed = (sample_ceil - ceil_bps).abs() > 1.0;
@@ -1618,9 +1627,9 @@ impl PulseNetRenderer {
                         self.fill_rect(tip_x, tip_y, tip_w, tip_h, pal.popup_bg);
                         self.stroke_rect(tip_x, tip_y, tip_w, tip_h, pal.popup_border, 1.2);
                         let time_hdr = if sec_ago == 0 {
-                            format!("Ahora (Muestra #{})", sample_idx)
+                            "Ahora".to_string()
                         } else {
-                            format!("Hace {}s (Muestra #{})", sec_ago, sample_idx)
+                            format!("Hace {}s", sec_ago)
                         };
                         self.draw_text(&time_hdr, tip_x + 6.0, tip_y + 4.0, 11.0, pal.text_accent);
                         self.draw_text(
@@ -1921,8 +1930,16 @@ impl PulseNetRenderer {
         let mut py = y + 26.0;
         let max_line_chars = ((w - 20.0) / 6.6).floor().max(42.0) as usize;
         for proc in visible {
-            let line = format_process_row(proc, max_line_chars);
-            self.draw_text(&line, x + 10.0, py, 11.0, pal.text_primary);
+            let ambiguous = filter_iface.is_some() && proc.ifaces.len() > 1;
+            let row = if ambiguous {
+                format!(
+                    "~{}",
+                    format_process_row(proc, max_line_chars.saturating_sub(1))
+                )
+            } else {
+                format_process_row(proc, max_line_chars)
+            };
+            self.draw_text(&row, x + 10.0, py, 11.0, pal.text_primary);
             py += 16.0;
         }
     }
@@ -2733,7 +2750,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: true,
             uses_shared_medium: true,
-            speed_source: None,
+            speed_origin: crate::collector::SampleSpeedOrigin::OwnOrPhysical,
             dt_secs: 1.0,
             timestamp: Some(now),
         });
@@ -3122,7 +3139,7 @@ mod tests {
                 speed_known: true,
                 uses_wifi_rules: true,
                 uses_shared_medium: true,
-                speed_source: Some("wlp3s0".to_string()),
+                speed_origin: crate::collector::SampleSpeedOrigin::Inherited("wlp3s0".to_string()),
                 dt_secs: 1.0,
                 timestamp: Some(now - std::time::Duration::from_secs(10 - i)),
             });
@@ -3134,7 +3151,7 @@ mod tests {
             speed_known: true,
             uses_wifi_rules: false,
             uses_shared_medium: false,
-            speed_source: Some("eth0".to_string()),
+            speed_origin: crate::collector::SampleSpeedOrigin::Inherited("eth0".to_string()),
             dt_secs: 1.0,
             timestamp: Some(now),
         });
