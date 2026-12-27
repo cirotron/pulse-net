@@ -558,6 +558,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                                 frozen_processes = None;
                                                 refresh_frozen_procs_once = false;
                                                 freeze_state.hover_pos = None;
+                                                if !is_minimal_mode
+                                                    && collector.show_top_processes
+                                                    && !is_mini_desklet
+                                                {
+                                                    collector.reopen_top_processes();
+                                                }
                                             }
                                         }
                                         ContextAction::ToggleStyle => {
@@ -633,6 +639,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                                         collector.reopen_top_processes();
                                                     } else if frozen_processes.is_none()
                                                         || freeze_state.procs_post_pause
+                                                        || matches!(
+                                                            frozen_processes,
+                                                            Some((
+                                                                _,
+                                                                ProcessQueryStatus::Loading,
+                                                                _
+                                                            ))
+                                                        )
                                                     {
                                                         frozen_processes = Some((
                                                             Vec::new(),
@@ -669,6 +683,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                                         collector.reopen_top_processes();
                                                     } else if frozen_processes.is_none()
                                                         || freeze_state.procs_post_pause
+                                                        || matches!(
+                                                            frozen_processes,
+                                                            Some((
+                                                                _,
+                                                                ProcessQueryStatus::Loading,
+                                                                _
+                                                            ))
+                                                        )
                                                     {
                                                         frozen_processes = Some((
                                                             Vec::new(),
@@ -935,6 +957,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 frozen_processes = None;
                                 refresh_frozen_procs_once = false;
                                 freeze_state.hover_pos = None;
+                                if !is_minimal_mode
+                                    && collector.show_top_processes
+                                    && !is_mini_desklet
+                                {
+                                    collector.reopen_top_processes();
+                                }
                             }
                             needs_redraw = true;
                         }
@@ -1005,6 +1033,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         collector.reopen_top_processes();
                                     } else if frozen_processes.is_none()
                                         || freeze_state.procs_post_pause
+                                        || matches!(
+                                            frozen_processes,
+                                            Some((_, ProcessQueryStatus::Loading, _))
+                                        )
                                     {
                                         frozen_processes =
                                             Some((Vec::new(), ProcessQueryStatus::Loading, true));
@@ -1037,6 +1069,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     collector.reopen_top_processes();
                                 } else if frozen_processes.is_none()
                                     || freeze_state.procs_post_pause
+                                    || matches!(
+                                        frozen_processes,
+                                        Some((_, ProcessQueryStatus::Loading, _))
+                                    )
                                 {
                                     // Relanzar consulta post-pausa si no había snapshot del instante pausado
                                     frozen_processes =
