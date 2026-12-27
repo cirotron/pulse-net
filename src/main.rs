@@ -1158,7 +1158,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 needs_redraw = true;
                             }
                         }
-                        // 1..4 (fila superior en cualquier layout o keypad con/sin NumLock)
+                        // 1..4 (fila superior en cualquier layout, o teclado numérico con NumLock encendido)
                         _ => {
                             if let Some(ch @ '1'..='4') = keymap.digit_or_dot(ev.detail, key_state)
                             {
@@ -1567,17 +1567,18 @@ impl KeyboardMap {
         if keycode < self.min_keycode {
             return None;
         }
+        let numlock_on = state & 0x0010 != 0;
         let key = self.keys.get((keycode - self.min_keycode) as usize)?;
         if let Some(lvls) = self.active_group_index(key, state) {
             for &sym in lvls.iter().take(2) {
-                if let Some(ch) = keysym_to_digit_or_dot(sym) {
+                if let Some(ch) = keysym_to_digit_or_dot(sym, numlock_on) {
                     return Some(ch);
                 }
             }
         }
         if let Some(g0) = key.groups.first() {
             for &sym in g0.iter().take(2) {
-                if let Some(ch) = keysym_to_digit_or_dot(sym) {
+                if let Some(ch) = keysym_to_digit_or_dot(sym, numlock_on) {
                     return Some(ch);
                 }
             }
@@ -1586,11 +1587,12 @@ impl KeyboardMap {
     }
 }
 
-fn keysym_to_digit_or_dot(sym: u32) -> Option<char> {
+fn keysym_to_digit_or_dot(sym: u32, numlock_on: bool) -> Option<char> {
     match sym {
         XK_0..=XK_9 => char::from_u32(sym),
-        XK_KP_0..=XK_KP_9 => char::from_u32(XK_0 + (sym - XK_KP_0)),
-        XK_PERIOD | XK_COMMA | XK_KP_DECIMAL | XK_KP_SEPARATOR => Some('.'),
+        XK_PERIOD | XK_COMMA => Some('.'),
+        XK_KP_0..=XK_KP_9 if numlock_on => char::from_u32(XK_0 + (sym - XK_KP_0)),
+        XK_KP_DECIMAL | XK_KP_SEPARATOR if numlock_on => Some('.'),
         _ => None,
     }
 }
@@ -2025,19 +2027,34 @@ mod tests {
             ],
         };
 
+        let numlock_state: u16 = 0x0010;
         let group1_state: u16 = 1 << 13;
         let group2_state: u16 = 2 << 13;
         let group3_state: u16 = 3 << 13;
-        assert_eq!(keymap.digit_or_dot(10, 0), Some('1'), "KP_1 con NumLock");
+        assert_eq!(
+            keymap.digit_or_dot(10, numlock_state),
+            Some('1'),
+            "KP_1 con NumLock encendido"
+        );
+        assert_eq!(
+            keymap.digit_or_dot(10, 0),
+            None,
+            "KP_1 sin NumLock no debe actuar como dígito"
+        );
         assert_eq!(
             keymap.digit_or_dot(11, 0),
             Some('1'),
             "Fila numérica en AZERTY"
         );
         assert_eq!(
-            keymap.digit_or_dot(13, 0),
+            keymap.digit_or_dot(13, numlock_state),
             Some('.'),
-            "KP_Separator en layout alemán"
+            "KP_Separator con NumLock en layout alemán"
+        );
+        assert_eq!(
+            keymap.digit_or_dot(13, 0),
+            None,
+            "KP_Separator sin NumLock no debe escribir '.'"
         );
         assert_eq!(
             keymap.keysym(12, 0),

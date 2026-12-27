@@ -96,8 +96,8 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
 | **`T`** | Alternar tema: **Oscuro Moderno** $\leftrightarrow$ **Clásico Claro** |
 | **`A`** | Mostrar todas las interfaces activas apiladas (y volver a ocultar las inactivas `DOWN`) |
 | **`I`** | Incluir u ocultar interfaces desconectadas (`DOWN`) |
-| **`1` / `2` / `3` / `4`** | Ver únicamente la interfaz `#1`, `#2`, `#3` o `#4` (activas físicas alfabéticamente primero, luego activas virtuales, y al final las inactivas si están visibles con `I`) |
-| **Rueda / `↑` `↓` / `RePág` `AvPág`** | Desplazar verticalmente las tarjetas cuando hay más interfaces que el alto de pantalla |
+| **`1` / `2` / `3` / `4`** | Ver únicamente la interfaz `#1`, `#2`, `#3` o `#4` (activas físicas alfabéticamente primero, luego activas virtuales, y al final las inactivas si están visibles con `I`; en el teclado numérico requiere `NumLock` encendido) |
+| **Rueda / `↑` `↓` / `RePág` `AvPág`** | Desplazar verticalmente las tarjetas cuando hay más interfaces que el alto de pantalla (incluye `↑`/`↓`/`RePág`/`AvPág` del teclado numérico con `NumLock` apagado) |
 | **`Q` / `Esc`** | Cerrar el menú de escala o menú contextual si están abiertos, o salir de la aplicación |
 
 ---
