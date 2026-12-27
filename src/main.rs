@@ -98,13 +98,7 @@ fn count_visible_interfaces(
     let all = ordered_interfaces_from(interfaces, show_inactive);
     match filter_mode {
         FilterMode::AllActive => all.len().max(1),
-        FilterMode::SingleName(name) => {
-            if interfaces.contains_key(name) {
-                1
-            } else {
-                all.len().max(1)
-            }
-        }
+        FilterMode::SingleName(_) => 1,
     }
 }
 

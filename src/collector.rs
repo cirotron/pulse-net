@@ -258,7 +258,7 @@ pub enum SampleSpeedOrigin {
     #[default]
     OwnOrPhysical,
     Inherited(String),
-    PendingInherited,
+    PendingInherited(Option<String>),
 }
 
 #[derive(Debug, Clone)]
@@ -847,9 +847,15 @@ impl NetworkCollector {
                         let uses_shared = entry.uses_shared_medium();
                         let speed_origin =
                             if entry.duplex == DuplexMode::Virtual && !entry.has_own_speed {
-                                match &entry.inherited_speed_source {
-                                    Some(src) => SampleSpeedOrigin::Inherited(src.clone()),
-                                    None => SampleSpeedOrigin::PendingInherited,
+                                if entry.speed_known {
+                                    match &entry.inherited_speed_source {
+                                        Some(src) => SampleSpeedOrigin::Inherited(src.clone()),
+                                        None => SampleSpeedOrigin::PendingInherited(None),
+                                    }
+                                } else {
+                                    SampleSpeedOrigin::PendingInherited(
+                                        entry.inherited_speed_source.clone(),
+                                    )
                                 }
                             } else {
                                 SampleSpeedOrigin::OwnOrPhysical
@@ -1215,7 +1221,10 @@ impl NetworkCollector {
                         let target_src: Option<&str> = match &sample.speed_origin {
                             SampleSpeedOrigin::OwnOrPhysical => None,
                             SampleSpeedOrigin::Inherited(src) => Some(src.as_str()),
-                            SampleSpeedOrigin::PendingInherited => current_src.as_deref(),
+                            SampleSpeedOrigin::PendingInherited(Some(expected)) => {
+                                Some(expected.as_str())
+                            }
+                            SampleSpeedOrigin::PendingInherited(None) => current_src.as_deref(),
                         };
                         let matched = target_src.and_then(|src| {
                             historical_wifi_updates
@@ -1253,7 +1262,14 @@ impl NetworkCollector {
                                 .rev()
                                 .find(|s| s.timestamp == Some(requested_at))
                             {
-                                if sample.speed_origin == SampleSpeedOrigin::PendingInherited {
+                                let can_apply = match &sample.speed_origin {
+                                    SampleSpeedOrigin::PendingInherited(None) => true,
+                                    SampleSpeedOrigin::PendingInherited(Some(expected)) => {
+                                        expected == &src
+                                    }
+                                    _ => false,
+                                };
+                                if can_apply {
                                     sample.negotiated_bps = bps;
                                     sample.speed_known = known;
                                     sample.uses_wifi_rules = uses_wifi;
@@ -1375,7 +1391,23 @@ impl NetworkCollector {
                             });
                             (Some(src), bps, eff_dup)
                         }
-                        None => (None, 100_000_000.0, fallback_dup),
+                        None => {
+                            // Conservar la identidad del ancestro esperado (si existe) para `PendingInherited`
+                            let expected_src = if has_parents {
+                                parent_map.get(&iface.name).and_then(|v| v.first()).cloned()
+                            } else {
+                                default_routes
+                                    .iter()
+                                    .find(|n| {
+                                        !is_tun_device(n)
+                                            && !n.starts_with("tailscale")
+                                            && !n.starts_with("tun")
+                                            && !n.starts_with("wg")
+                                    })
+                                    .cloned()
+                            };
+                            (expected_src, 100_000_000.0, fallback_dup)
+                        }
                     };
 
                     iface.negotiated_bps = inherited_bps;
@@ -1412,11 +1444,15 @@ impl NetworkCollector {
                         sample.uses_shared_medium = uses_shared;
                         sample.speed_origin = if iface.has_own_speed {
                             SampleSpeedOrigin::OwnOrPhysical
-                        } else {
+                        } else if iface.speed_known {
                             match &iface.inherited_speed_source {
                                 Some(src) => SampleSpeedOrigin::Inherited(src.clone()),
-                                None => SampleSpeedOrigin::PendingInherited,
+                                None => SampleSpeedOrigin::PendingInherited(None),
                             }
+                        } else {
+                            SampleSpeedOrigin::PendingInherited(
+                                iface.inherited_speed_source.clone(),
+                            )
                         };
                     }
                 }
@@ -3558,6 +3594,27 @@ mod tests {
                 .negotiated_bps,
             400_000_000.0,
             "Muestra OwnOrPhysical no debe sobrescribirse por respuesta tardía de iw"
+        );
+
+        // 9b. PendingInherited(Some("wlan_other")) no debe ser sobrescrita por respuesta de wlp3s0
+        if let Some(ts_mut) = collector.interfaces.get_mut("tailscale0") {
+            let back = ts_mut.history.back_mut().unwrap();
+            back.negotiated_bps = 100_000_000.0;
+            back.speed_known = false;
+            back.speed_origin = SampleSpeedOrigin::PendingInherited(Some("wlan_other".to_string()));
+        }
+        let iw_95 = "Connected to aa:bb:cc\n\tSSID: Casa\n\ttx bitrate: 95.0 MBit/s\n".to_string();
+        collector.apply_wifi_link_results(t1, vec![("wlp3s0".to_string(), Some(1), Some(iw_95))]);
+        assert!(
+            !collector
+                .interfaces
+                .get("tailscale0")
+                .unwrap()
+                .history
+                .back()
+                .unwrap()
+                .speed_known,
+            "PendingInherited(Some(otra_placa)) no debe atribuirse a wlp3s0 si cambió la ruta"
         );
 
         // 10. B04: parse_proc_net_dev_bytes descarta líneas con nombres no UTF-8 sin perder las válidas

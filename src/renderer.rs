@@ -387,7 +387,7 @@ impl PulseNetRenderer {
             } else {
                 self.fill_rect(0.0, 0.0, w, h, pal.card_bg);
                 self.stroke_rect(0.0, 0.0, w, h, pal.card_border, 1.5);
-                let msg = if filter_label.contains("no encontrada") {
+                let msg = if filter_label.contains("no disponible") {
                     filter_label
                 } else {
                     "Sin interfaces activas"
@@ -397,7 +397,7 @@ impl PulseNetRenderer {
                     12.0,
                     h * 0.5 - 14.0,
                     11.5,
-                    if filter_label.contains("no encontrada") {
+                    if filter_label.contains("no disponible") {
                         pal.text_alert
                     } else {
                         pal.text_primary
@@ -674,6 +674,12 @@ impl PulseNetRenderer {
             let drawer_y = h - PROCESS_DRAWER_HEIGHT - 2.0;
             let filter_iface_owned = if self.card_hitboxes.len() == 1 {
                 Some(self.card_hitboxes[0].1.clone())
+            } else if self.card_hitboxes.is_empty() && filter_label.contains(" (no disponible") {
+                filter_label
+                    .split(" (no disponible")
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
             } else {
                 None
             };
