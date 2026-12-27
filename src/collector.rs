@@ -1392,19 +1392,34 @@ impl NetworkCollector {
                             (Some(src), bps, eff_dup)
                         }
                         None => {
-                            // Conservar la identidad del ancestro esperado (si existe) para `PendingInherited`
+                            // Conservar la identidad del ancestro FÍSICO esperado (no solo el padre inmediato)
+                            // para `PendingInherited` (ej. `wlan.10.20 -> wlan` o `tun0` vía `br0 -> wlan`).
                             let expected_src = if has_parents {
-                                parent_map.get(&iface.name).and_then(|v| v.first()).cloned()
+                                find_physical_ancestor_name(
+                                    &iface.name,
+                                    false,
+                                    &parent_map,
+                                    &known_by_name,
+                                    &duplex_by_name,
+                                )
                             } else {
                                 default_routes
                                     .iter()
-                                    .find(|n| {
+                                    .filter(|n| {
                                         !is_tun_device(n)
                                             && !n.starts_with("tailscale")
                                             && !n.starts_with("tun")
                                             && !n.starts_with("wg")
                                     })
-                                    .cloned()
+                                    .find_map(|route| {
+                                        find_physical_ancestor_name(
+                                            route,
+                                            true,
+                                            &parent_map,
+                                            &known_by_name,
+                                            &duplex_by_name,
+                                        )
+                                    })
                             };
                             (expected_src, 100_000_000.0, fallback_dup)
                         }
@@ -1750,6 +1765,72 @@ pub(crate) fn resolve_ancestors_from_parents(
     };
 
     (best_speed, phys_duplex)
+}
+
+/// Resuelve el nombre del ancestro físico real (presente en `duplex_by_name`) recorriendo todas las ramas
+/// de `parent_map` hasta profundidad 8 (ej. `wlan.10.20 -> wlan.10 -> wlan`, o `br0 -> wlan`).
+pub(crate) fn find_physical_ancestor_name(
+    root: &str,
+    include_root: bool,
+    parent_map: &BTreeMap<String, Vec<String>>,
+    known_by_name: &BTreeMap<String, (f64, DuplexMode)>,
+    duplex_by_name: &BTreeMap<String, DuplexMode>,
+) -> Option<String> {
+    fn recurse(
+        node: &str,
+        include_node: bool,
+        depth: usize,
+        path_visited: &mut BTreeSet<String>,
+        parent_map: &BTreeMap<String, Vec<String>>,
+        known_by_name: &BTreeMap<String, (f64, DuplexMode)>,
+        duplex_by_name: &BTreeMap<String, DuplexMode>,
+    ) -> Option<(f64, String)> {
+        if depth > 8 {
+            return None;
+        }
+        if include_node && duplex_by_name.contains_key(node) {
+            let score = known_by_name.get(node).map(|(b, _)| *b).unwrap_or(0.0);
+            return Some((score, node.to_string()));
+        }
+        let parents = parent_map.get(node)?;
+        let mut best: Option<(f64, String)> = None;
+        for p in parents {
+            if path_visited.insert(p.clone()) {
+                if let Some(cand) = recurse(
+                    p,
+                    true,
+                    depth + 1,
+                    path_visited,
+                    parent_map,
+                    known_by_name,
+                    duplex_by_name,
+                ) {
+                    let take = match &best {
+                        Some((cur_score, _)) => cand.0 > *cur_score,
+                        None => true,
+                    };
+                    if take {
+                        best = Some(cand);
+                    }
+                }
+                path_visited.remove(p);
+            }
+        }
+        best
+    }
+
+    let mut path_visited: BTreeSet<String> = BTreeSet::new();
+    path_visited.insert(root.to_string());
+    recurse(
+        root,
+        include_root,
+        0,
+        &mut path_visited,
+        parent_map,
+        known_by_name,
+        duplex_by_name,
+    )
+    .map(|(_, name)| name)
 }
 
 /// Resuelve `(velocidad_conocida, duplex_fisico)` para túneles sin padre a partir de las rutas por defecto
@@ -3615,6 +3696,78 @@ mod tests {
                 .unwrap()
                 .speed_known,
             "PendingInherited(Some(otra_placa)) no debe atribuirse a wlp3s0 si cambió la ruta"
+        );
+
+        // 9c. VLAN anidada sobre Wi-Fi (wlan_nest.10.20 -> wlan_nest.10 -> wlan_nest) con velocidad aún
+        //     desconocida debe guardar el ancestro FÍSICO (`wlan_nest`) y corregir su muestra al llegar `iw`.
+        let mut nest_col = NetworkCollector::new();
+        nest_col.interfaces.clear();
+        let mut w_nest = InterfaceData::new("wlan_nest".to_string(), 0, 0, 0, 0);
+        w_nest.instance_id = 1;
+        w_nest.is_wifi = true;
+        w_nest.duplex = DuplexMode::HalfDuplexWifi;
+        w_nest.is_up = true;
+        w_nest.speed_known = false;
+        w_nest.last_sample_valid = true;
+        w_nest.history.push_back(TrafficSample {
+            rx_bps: 300_000_000.0,
+            tx_bps: 0.0,
+            negotiated_bps: 100_000_000.0,
+            speed_known: false,
+            uses_wifi_rules: true,
+            uses_shared_medium: true,
+            speed_origin: SampleSpeedOrigin::OwnOrPhysical,
+            dt_secs: 1.0,
+            timestamp: Some(t1),
+        });
+        nest_col.interfaces.insert("wlan_nest".to_string(), w_nest);
+
+        for vname in ["wlan_nest.10", "wlan_nest.10.20"] {
+            let mut v = InterfaceData::new(vname.to_string(), 0, 0, 0, 0);
+            v.is_wifi = false;
+            v.duplex = DuplexMode::Virtual;
+            v.is_up = true;
+            v.has_own_speed = false;
+            v.speed_known = false;
+            v.last_sample_valid = true;
+            v.history.push_back(TrafficSample {
+                rx_bps: 300_000_000.0,
+                tx_bps: 0.0,
+                negotiated_bps: 100_000_000.0,
+                speed_known: false,
+                uses_wifi_rules: true,
+                uses_shared_medium: true,
+                speed_origin: SampleSpeedOrigin::PendingInherited(None),
+                dt_secs: 1.0,
+                timestamp: Some(t1),
+            });
+            nest_col.interfaces.insert(vname.to_string(), v);
+        }
+        nest_col.apply_virtual_inherited_speeds(Some(t1));
+        assert_eq!(
+            nest_col
+                .interfaces
+                .get("wlan_nest.10.20")
+                .unwrap()
+                .inherited_speed_source
+                .as_deref(),
+            Some("wlan_nest"),
+            "VLAN anidada sin velocidad debe guardar el ancestro físico wlan_nest, no wlan_nest.10"
+        );
+        let iw_400 =
+            "Connected to aa:bb:cc\n\tSSID: Casa\n\ttx bitrate: 400.0 MBit/s\n".to_string();
+        nest_col
+            .apply_wifi_link_results(t1, vec![("wlan_nest".to_string(), Some(1), Some(iw_400))]);
+        let v20_nest = nest_col.interfaces.get("wlan_nest.10.20").unwrap();
+        assert_eq!(
+            v20_nest.history.back().unwrap().negotiated_bps,
+            400_000_000.0,
+            "La muestra histórica de wlan_nest.10.20 debe actualizarse a 400 Mbps al responder iw"
+        );
+        assert!(v20_nest.history.back().unwrap().speed_known);
+        assert!(
+            v20_nest.is_saturated,
+            "300M sobre 400M Wi-Fi (>=65%) debe activar saturación inmediatamente en wlan_nest.10.20"
         );
 
         // 10. B04: parse_proc_net_dev_bytes descarta líneas con nombres no UTF-8 sin perder las válidas

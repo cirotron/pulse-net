@@ -1133,14 +1133,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             show_inactive = !show_inactive;
                             needs_redraw = true;
                         }
-                        // Flechas / RePág / AvPág: desplazamiento vertical de tarjetas
+                        // Flechas / RePág / AvPág (y equivalentes del keypad con NumLock apagado): scroll vertical
                         XK_UP | XK_PAGE_UP => {
                             if !is_mini_desklet && scroll_offset > 0 {
                                 scroll_offset = scroll_offset.saturating_sub(1);
                                 needs_redraw = true;
                             }
                         }
+                        XK_KP_UP | XK_KP_PAGE_UP if key_state & 0x0010 == 0 => {
+                            if !is_mini_desklet && scroll_offset > 0 {
+                                scroll_offset = scroll_offset.saturating_sub(1);
+                                needs_redraw = true;
+                            }
+                        }
                         XK_DOWN | XK_PAGE_DOWN => {
+                            if !is_mini_desklet {
+                                scroll_offset = scroll_offset.saturating_add(1);
+                                needs_redraw = true;
+                            }
+                        }
+                        XK_KP_DOWN | XK_KP_PAGE_DOWN if key_state & 0x0010 == 0 => {
                             if !is_mini_desklet {
                                 scroll_offset = scroll_offset.saturating_add(1);
                                 needs_redraw = true;
@@ -1170,9 +1182,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         let drawer_visible = !is_mini_desklet && !is_minimal_mode && collector.show_top_processes;
         let active_proc_filter_owned: Option<String> = match &filter_mode {
-            FilterMode::SingleName(name) if collector.interfaces.contains_key(name) => {
-                Some(name.clone())
-            }
+            FilterMode::SingleName(name) => Some(name.clone()),
             _ => {
                 let all_ordered = ordered_interfaces_from(&collector.interfaces, show_inactive);
                 let max_vis = max_visible_cards_for_height(cur_h, drawer_visible);
@@ -1406,6 +1416,10 @@ const XK_UP: u32 = 0xff52;
 const XK_DOWN: u32 = 0xff54;
 const XK_PAGE_UP: u32 = 0xff55;
 const XK_PAGE_DOWN: u32 = 0xff56;
+const XK_KP_UP: u32 = 0xff97;
+const XK_KP_DOWN: u32 = 0xff99;
+const XK_KP_PAGE_UP: u32 = 0xff9a;
+const XK_KP_PAGE_DOWN: u32 = 0xff9b;
 const XK_KP_ENTER: u32 = 0xff8d;
 const XK_KP_SEPARATOR: u32 = 0xffac;
 const XK_KP_DECIMAL: u32 = 0xffae;
@@ -1807,7 +1821,15 @@ fn should_ignore_shortcut(key_state: u16, is_repeat: bool, sym: u32) -> bool {
     }
     let allows_repeat = matches!(
         sym,
-        XK_BACKSPACE | XK_UP | XK_PAGE_UP | XK_DOWN | XK_PAGE_DOWN
+        XK_BACKSPACE
+            | XK_UP
+            | XK_PAGE_UP
+            | XK_DOWN
+            | XK_PAGE_DOWN
+            | XK_KP_UP
+            | XK_KP_PAGE_UP
+            | XK_KP_DOWN
+            | XK_KP_PAGE_DOWN
     );
     is_repeat && !allows_repeat
 }
@@ -1848,6 +1870,10 @@ fn is_recognized_shortcut(sym: u32, keymap: &KeyboardMap, detail: u8, key_state:
             | XK_PAGE_UP
             | XK_DOWN
             | XK_PAGE_DOWN
+            | XK_KP_UP
+            | XK_KP_PAGE_UP
+            | XK_KP_DOWN
+            | XK_KP_PAGE_DOWN
     ) || matches!(keymap.digit_or_dot(detail, key_state), Some('1'..='4'))
 }
 
