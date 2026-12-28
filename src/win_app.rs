@@ -19,14 +19,15 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateIcon, CreateWindowExW, DefWindowProcW, DestroyIcon, DispatchMessageW,
     GetClientRect, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, KillTimer,
-    LoadCursorW, PostQuitMessage, RegisterClassExW, SendMessageW, SetTimer, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, TranslateMessage, CREATESTRUCTW, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW,
-    CW_USEDEFAULT, GWLP_USERDATA, HICON, HTCAPTION, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW,
-    MINMAXINFO, MSG, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_SHOW, WM_CHAR,
-    WM_CLOSE, WM_CREATE, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONDOWN,
-    WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_MINIMIZEBOX,
-    WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    LoadCursorW, LoadImageW, PostQuitMessage, RegisterClassExW, SendMessageW, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, CREATESTRUCTW, CS_DBLCLKS,
+    CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, HICON, HTCAPTION, HWND_NOTOPMOST,
+    HWND_TOPMOST, IDC_ARROW, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, MINMAXINFO, MSG, SM_CYSCREEN,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_SHOW, WM_CHAR, WM_CLOSE, WM_CREATE, WM_DESTROY,
+    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONDOWN, WM_SIZE, WM_TIMER, WNDCLASSEXW,
+    WS_CAPTION, WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    WS_SYSMENU, WS_THICKFRAME,
 };
 
 use crate::collector::{
@@ -1168,7 +1169,31 @@ pub fn run(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
         } else {
             "Pulse-Net — Monitor de Red (Escala 100% Real)"
         });
-        let icon = create_app_icon();
+        let icon_res_id = ptr::without_provenance::<u16>(1);
+        let embedded_big = LoadImageW(
+            hinstance,
+            icon_res_id,
+            IMAGE_ICON,
+            0,
+            0,
+            LR_DEFAULTSIZE | LR_SHARED,
+        ) as HICON;
+        let embedded_sm =
+            LoadImageW(hinstance, icon_res_id, IMAGE_ICON, 16, 16, LR_SHARED) as HICON;
+        let (icon, icon_sm, owned_icon) = if !embedded_big.is_null() {
+            (
+                embedded_big,
+                if embedded_sm.is_null() {
+                    embedded_big
+                } else {
+                    embedded_sm
+                },
+                false,
+            )
+        } else {
+            let fallback = create_app_icon();
+            (fallback, fallback, !fallback.is_null())
+        };
 
         let wc = WNDCLASSEXW {
             cbSize: mem::size_of::<WNDCLASSEXW>() as u32,
@@ -1182,10 +1207,10 @@ pub fn run(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
             hbrBackground: ptr::null_mut(),
             lpszMenuName: ptr::null(),
             lpszClassName: class_name.as_ptr(),
-            hIconSm: icon,
+            hIconSm: icon_sm,
         };
         if RegisterClassExW(&wc) == 0 {
-            if !icon.is_null() {
+            if owned_icon {
                 DestroyIcon(icon);
             }
             return Err("No se pudo registrar la clase de ventana Win32".into());
@@ -1217,7 +1242,7 @@ pub fn run(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
             state_raw as *mut _,
         );
         if hwnd.is_null() {
-            if !icon.is_null() {
+            if owned_icon {
                 DestroyIcon(icon);
             }
             return Err("No se pudo crear la ventana Win32".into());
@@ -1246,7 +1271,7 @@ pub fn run(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
             DispatchMessageW(&msg);
         }
 
-        if !icon.is_null() {
+        if owned_icon {
             DestroyIcon(icon);
         }
     }
