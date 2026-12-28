@@ -482,19 +482,28 @@ impl NetworkCollector {
             if is_newer {
                 any_newer = true;
                 iface.last_wifi_probe_ts = Some(res.requested_at);
-                if iface.ssid != new_ssid
-                    || iface.signal_dbm != new_signal
-                    || (iface.negotiated_bps - new_bps).abs() > 1.0
-                    || iface.speed_known != new_known
+                // B16: si la interfaz ya se desconectó (!iface.is_up) mientras la consulta WLAN
+                // estaba en vuelo, no restaurar SSID/señal/PHY obsoletos en el estado vigente
+                // (la corrección histórica en `res.requested_at` ya se aplicó arriba).
+                let (live_ssid, live_signal, live_tx, live_rx, live_bps, live_known) =
+                    if iface.is_up {
+                        (new_ssid, new_signal, new_tx, new_rx, new_bps, new_known)
+                    } else {
+                        (String::new(), None, 0.0, 0.0, 100_000_000.0, false)
+                    };
+                if iface.ssid != live_ssid
+                    || iface.signal_dbm != live_signal
+                    || (iface.negotiated_bps - live_bps).abs() > 1.0
+                    || iface.speed_known != live_known
                 {
                     changed = true;
                 }
-                iface.ssid = new_ssid;
-                iface.signal_dbm = new_signal;
-                iface.tx_phy_mbps = new_tx;
-                iface.rx_phy_mbps = new_rx;
-                iface.negotiated_bps = new_bps;
-                iface.speed_known = new_known;
+                iface.ssid = live_ssid;
+                iface.signal_dbm = live_signal;
+                iface.tx_phy_mbps = live_tx;
+                iface.rx_phy_mbps = live_rx;
+                iface.negotiated_bps = live_bps;
+                iface.speed_known = live_known;
             }
         }
 
@@ -1231,24 +1240,29 @@ fn fetch_tcp_table(family: u32) -> Result<Option<Vec<u64>>, u32> {
     if size == 0 {
         return Ok(None);
     }
-    let byte_len = size as usize + 1024;
-    let mut buf = vec![0u64; byte_len.div_ceil(8)];
-    let mut cur_size = (buf.len() * 8) as u32;
-    let rc = unsafe {
-        GetExtendedTcpTable(
-            buf.as_mut_ptr() as *mut _,
-            &mut cur_size,
-            0,
-            family,
-            TCP_TABLE_OWNER_PID_ALL,
-            0,
-        )
-    };
-    if rc == ERROR_SUCCESS {
-        Ok(Some(buf))
-    } else {
-        Err(rc)
+    let mut buf = vec![0u64; (size as usize + 1024).div_ceil(8)];
+    for _ in 0..4 {
+        let mut cur_size = (buf.len() * 8) as u32;
+        let rc = unsafe {
+            GetExtendedTcpTable(
+                buf.as_mut_ptr() as *mut _,
+                &mut cur_size,
+                0,
+                family,
+                TCP_TABLE_OWNER_PID_ALL,
+                0,
+            )
+        };
+        if rc == ERROR_SUCCESS {
+            return Ok(Some(buf));
+        } else if rc == ERROR_INSUFFICIENT_BUFFER {
+            let needed = (cur_size as usize).max(buf.len() * 8) + 1024;
+            buf.resize(needed.div_ceil(8), 0);
+        } else {
+            return Err(rc);
+        }
     }
+    Err(ERROR_INSUFFICIENT_BUFFER)
 }
 
 fn fetch_udp_table(family: u32) -> Result<Option<Vec<u64>>, u32> {
@@ -1269,24 +1283,29 @@ fn fetch_udp_table(family: u32) -> Result<Option<Vec<u64>>, u32> {
     if size == 0 {
         return Ok(None);
     }
-    let byte_len = size as usize + 1024;
-    let mut buf = vec![0u64; byte_len.div_ceil(8)];
-    let mut cur_size = (buf.len() * 8) as u32;
-    let rc = unsafe {
-        GetExtendedUdpTable(
-            buf.as_mut_ptr() as *mut _,
-            &mut cur_size,
-            0,
-            family,
-            UDP_TABLE_OWNER_PID,
-            0,
-        )
-    };
-    if rc == ERROR_SUCCESS {
-        Ok(Some(buf))
-    } else {
-        Err(rc)
+    let mut buf = vec![0u64; (size as usize + 1024).div_ceil(8)];
+    for _ in 0..4 {
+        let mut cur_size = (buf.len() * 8) as u32;
+        let rc = unsafe {
+            GetExtendedUdpTable(
+                buf.as_mut_ptr() as *mut _,
+                &mut cur_size,
+                0,
+                family,
+                UDP_TABLE_OWNER_PID,
+                0,
+            )
+        };
+        if rc == ERROR_SUCCESS {
+            return Ok(Some(buf));
+        } else if rc == ERROR_INSUFFICIENT_BUFFER {
+            let needed = (cur_size as usize).max(buf.len() * 8) + 1024;
+            buf.resize(needed.div_ceil(8), 0);
+        } else {
+            return Err(rc);
+        }
     }
+    Err(ERROR_INSUFFICIENT_BUFFER)
 }
 
 #[cfg(test)]
@@ -1395,5 +1414,48 @@ mod tests {
         assert!(wifi_after.ssid.is_empty());
         assert_eq!(wifi_after.signal_dbm, None);
         assert_eq!(wifi_after.tx_phy_mbps, 0.0);
+
+        // B16: si la interfaz ya está desconectada (!is_up), una respuesta WLAN tardía
+        // no debe restaurar SSID/PHY en el estado vigente, aunque sí corrija su muestra histórica.
+        let t3 = t2 + std::time::Duration::from_secs(1);
+        {
+            let w = col.interfaces.get_mut("Wi-Fi").unwrap();
+            w.is_up = false;
+            w.history.push_back(TrafficSample {
+                rx_bps: 80_000_000.0,
+                tx_bps: 0.0,
+                negotiated_bps: 100_000_000.0,
+                speed_known: false,
+                uses_wifi_rules: true,
+                uses_shared_medium: true,
+                speed_origin: SampleSpeedOrigin::OwnOrPhysical,
+                dt_secs: 1.0,
+                timestamp: Some(t3),
+            });
+        }
+        let mut late_map = BTreeMap::new();
+        late_map.insert(
+            gb,
+            WinWifiInfo {
+                ssid: "Casa5G".to_string(),
+                signal_dbm: Some(-52),
+                tx_phy_mbps: 400.0,
+                rx_phy_mbps: 400.0,
+                connected: true,
+            },
+        );
+        col.apply_wifi_results(WifiProbeResult {
+            requested_at: t3,
+            by_guid: late_map,
+        });
+        let wifi_late = col.interfaces.get("Wi-Fi").unwrap();
+        assert!(!wifi_late.speed_known);
+        assert!(wifi_late.ssid.is_empty());
+        assert_eq!(wifi_late.signal_dbm, None);
+        assert_eq!(
+            wifi_late.history.back().unwrap().negotiated_bps,
+            400_000_000.0
+        );
+        assert!(wifi_late.history.back().unwrap().speed_known);
     }
 }
