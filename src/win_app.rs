@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::mem;
@@ -128,6 +129,87 @@ fn client_to_window_size(client_w: u32, client_h: u32, style: u32, ex_style: u32
     ((r.right - r.left).max(1), (r.bottom - r.top).max(1))
 }
 
+enum DeferredWinAction {
+    ResizeClient {
+        w: u32,
+        h: u32,
+        style: u32,
+        ex_style: u32,
+    },
+    SetMiniDeskletStyle {
+        is_mini: bool,
+        w: u32,
+        h: u32,
+    },
+    StartDragCaption,
+}
+
+unsafe fn execute_deferred_actions(hwnd: HWND, actions: Vec<DeferredWinAction>) {
+    for action in actions {
+        match action {
+            DeferredWinAction::ResizeClient {
+                w,
+                h,
+                style,
+                ex_style,
+            } => {
+                let (win_w, win_h) = client_to_window_size(w, h, style, ex_style);
+                SetWindowPos(
+                    hwnd,
+                    ptr::null_mut(),
+                    0,
+                    0,
+                    win_w,
+                    win_h,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            DeferredWinAction::SetMiniDeskletStyle { is_mini, w, h } => {
+                if is_mini {
+                    let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+                    let ex_style = WS_EX_TOPMOST | WS_EX_APPWINDOW;
+                    SetWindowLongPtrW(
+                        hwnd,
+                        windows_sys::Win32::UI::WindowsAndMessaging::GWL_STYLE,
+                        style as isize,
+                    );
+                    let (win_w, win_h) = client_to_window_size(w, h, style, ex_style);
+                    SetWindowPos(
+                        hwnd,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        win_w,
+                        win_h,
+                        SWP_NOMOVE | windows_sys::Win32::UI::WindowsAndMessaging::SWP_FRAMECHANGED,
+                    );
+                } else {
+                    SetWindowLongPtrW(
+                        hwnd,
+                        windows_sys::Win32::UI::WindowsAndMessaging::GWL_STYLE,
+                        WS_OVERLAPPEDWINDOW as isize,
+                    );
+                    let (win_w, win_h) =
+                        client_to_window_size(w, h, WS_OVERLAPPEDWINDOW, WS_EX_APPWINDOW);
+                    SetWindowPos(
+                        hwnd,
+                        HWND_NOTOPMOST,
+                        0,
+                        0,
+                        win_w,
+                        win_h,
+                        SWP_NOMOVE | windows_sys::Win32::UI::WindowsAndMessaging::SWP_FRAMECHANGED,
+                    );
+                }
+            }
+            DeferredWinAction::StartDragCaption => {
+                ReleaseCapture();
+                SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
+            }
+        }
+    }
+}
+
 struct WinAppState {
     hwnd: HWND,
     collector: NetworkCollector,
@@ -163,6 +245,7 @@ struct WinAppState {
     last_click_time: Option<Instant>,
     last_click_pos: (f32, f32),
     last_click_card: Option<String>,
+    pending_win_actions: Vec<DeferredWinAction>,
 }
 
 impl WinAppState {
@@ -179,18 +262,13 @@ impl WinAppState {
         self.cur_h = h;
         self.renderer.resize(w, h);
         let (style, ex_style) = self.current_style();
-        let (win_w, win_h) = client_to_window_size(w, h, style, ex_style);
-        unsafe {
-            SetWindowPos(
-                self.hwnd,
-                ptr::null_mut(),
-                0,
-                0,
-                win_w,
-                win_h,
-                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-        }
+        self.pending_win_actions
+            .push(DeferredWinAction::ResizeClient {
+                w,
+                h,
+                style,
+                ex_style,
+            });
     }
 
     fn toggle_mini_desklet(&mut self) {
@@ -199,73 +277,42 @@ impl WinAppState {
         self.popup.custom_input.clear();
         self.context_menu.is_open = false;
         self.freeze_state.hover_pos = None;
-        unsafe {
-            if self.is_mini_desklet {
-                self.saved_normal_size = (self.cur_w, self.cur_h);
-                self.cur_w = MINI_DESKLET_WIDTH;
-                self.cur_h = MINI_DESKLET_HEIGHT;
-                self.renderer.resize(self.cur_w, self.cur_h);
-                SetWindowLongPtrW(
-                    self.hwnd,
-                    windows_sys::Win32::UI::WindowsAndMessaging::GWL_STYLE,
-                    (WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX) as isize,
-                );
-                let (win_w, win_h) = client_to_window_size(
-                    self.cur_w,
-                    self.cur_h,
-                    WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-                    WS_EX_TOPMOST | WS_EX_APPWINDOW,
-                );
-                SetWindowPos(
-                    self.hwnd,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    win_w,
-                    win_h,
-                    SWP_NOMOVE | windows_sys::Win32::UI::WindowsAndMessaging::SWP_FRAMECHANGED,
-                );
-            } else {
-                self.max_win_h = query_monitor_work_height(self.hwnd);
-                self.cur_w = self.saved_normal_size.0.max(NORMAL_MIN_WIDTH);
-                self.cur_h = self.saved_normal_size.1.min(self.max_win_h);
-                self.renderer.resize(self.cur_w, self.cur_h);
-                SetWindowLongPtrW(
-                    self.hwnd,
-                    windows_sys::Win32::UI::WindowsAndMessaging::GWL_STYLE,
-                    WS_OVERLAPPEDWINDOW as isize,
-                );
-                let (win_w, win_h) = client_to_window_size(
-                    self.cur_w,
-                    self.cur_h,
-                    WS_OVERLAPPEDWINDOW,
-                    WS_EX_APPWINDOW,
-                );
-                SetWindowPos(
-                    self.hwnd,
-                    HWND_NOTOPMOST,
-                    0,
-                    0,
-                    win_w,
-                    win_h,
-                    SWP_NOMOVE | windows_sys::Win32::UI::WindowsAndMessaging::SWP_FRAMECHANGED,
-                );
-                if !self.is_minimal_mode && self.collector.show_top_processes {
-                    if !self.freeze_state.is_frozen {
-                        self.collector.reopen_top_processes();
-                    } else if self.frozen_processes.is_none()
-                        || self.freeze_state.procs_post_pause
-                        || matches!(
-                            self.frozen_processes,
-                            Some((_, ProcessQueryStatus::Loading, _))
-                        )
-                    {
-                        self.frozen_processes =
-                            Some((Vec::new(), ProcessQueryStatus::Loading, true));
-                        self.refresh_frozen_procs_once = true;
-                        self.freeze_state.procs_post_pause = true;
-                        self.collector.reopen_top_processes();
-                    }
+        if self.is_mini_desklet {
+            self.saved_normal_size = (self.cur_w, self.cur_h);
+            self.cur_w = MINI_DESKLET_WIDTH;
+            self.cur_h = MINI_DESKLET_HEIGHT;
+            self.renderer.resize(self.cur_w, self.cur_h);
+            self.pending_win_actions
+                .push(DeferredWinAction::SetMiniDeskletStyle {
+                    is_mini: true,
+                    w: self.cur_w,
+                    h: self.cur_h,
+                });
+        } else {
+            self.max_win_h = query_monitor_work_height(self.hwnd);
+            self.cur_w = self.saved_normal_size.0.max(NORMAL_MIN_WIDTH);
+            self.cur_h = self.saved_normal_size.1.min(self.max_win_h);
+            self.renderer.resize(self.cur_w, self.cur_h);
+            self.pending_win_actions
+                .push(DeferredWinAction::SetMiniDeskletStyle {
+                    is_mini: false,
+                    w: self.cur_w,
+                    h: self.cur_h,
+                });
+            if !self.is_minimal_mode && self.collector.show_top_processes {
+                if !self.freeze_state.is_frozen {
+                    self.collector.reopen_top_processes();
+                } else if self.frozen_processes.is_none()
+                    || self.freeze_state.procs_post_pause
+                    || matches!(
+                        self.frozen_processes,
+                        Some((_, ProcessQueryStatus::Loading, _))
+                    )
+                {
+                    self.frozen_processes = Some((Vec::new(), ProcessQueryStatus::Loading, true));
+                    self.refresh_frozen_procs_once = true;
+                    self.freeze_state.procs_post_pause = true;
+                    self.collector.reopen_top_processes();
                 }
             }
         }
@@ -582,11 +629,9 @@ impl WinAppState {
         }
 
         if self.is_mini_desklet {
-            // Permitir arrastrar el Mini-Desklet con clic izquierdo
-            unsafe {
-                ReleaseCapture();
-                SendMessageW(self.hwnd, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
-            }
+            // Permitir arrastrar el Mini-Desklet con clic izquierdo (diferido fuera del borrow)
+            self.pending_win_actions
+                .push(DeferredWinAction::StartDragCaption);
             return;
         }
 
@@ -738,7 +783,7 @@ impl WinAppState {
     fn on_char(&mut self, ch: char) {
         if self.popup.is_open && (ch.is_ascii_digit() || ch == '.' || ch == ',') {
             let norm = if ch == ',' { '.' } else { ch };
-            if self.popup.custom_input.len() < 10
+            if self.popup.custom_input.len() < 12
                 && (norm != '.' || !self.popup.custom_input.contains('.'))
             {
                 self.popup.custom_input.push(norm);
@@ -787,12 +832,22 @@ impl WinAppState {
                     self.needs_redraw = true;
                     return;
                 }
+                // Consumir dígitos y separadores decimales para que los procese WM_CHAR sin disparar atajos 1..4
+                0x30..=0x39 | VK_NUMPAD0..=VK_NUMPAD9 | 0xBE | 0xBC | 0x6E => {
+                    return;
+                }
                 _ => {}
             }
         }
 
         let allows_repeat = matches!(vk, VK_BACK | VK_UP | VK_PRIOR | VK_DOWN | VK_NEXT);
         if is_repeat && !allows_repeat {
+            return;
+        }
+
+        if self.context_menu.is_open && matches!(vk, 0x51 | VK_ESCAPE) {
+            self.context_menu.is_open = false;
+            self.needs_redraw = true;
             return;
         }
 
@@ -904,14 +959,16 @@ unsafe extern "system" fn wnd_proc(
         return 0;
     }
 
-    let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WinAppState;
+    let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<WinAppState>;
     if state_ptr.is_null() {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
-    let state = &mut *state_ptr;
+    let Ok(mut state) = (*state_ptr).try_borrow_mut() else {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    };
 
-    match msg {
-        WM_ERASEBKGND => 1,
+    let (result, deferred) = match msg {
+        WM_ERASEBKGND => (1, Vec::new()),
         WM_GETMINMAXINFO => {
             let mmi = &mut *(lparam as *mut MINMAXINFO);
             if state.is_mini_desklet {
@@ -937,7 +994,7 @@ unsafe extern "system" fn wnd_proc(
                 mmi.ptMinTrackSize.x = w;
                 mmi.ptMinTrackSize.y = h;
             }
-            0
+            (0, Vec::new())
         }
         WM_SIZE => {
             let nw = (lparam & 0xFFFF) as u32;
@@ -952,13 +1009,13 @@ unsafe extern "system" fn wnd_proc(
                 state.needs_redraw = true;
                 InvalidateRect(hwnd, ptr::null(), 0);
             }
-            0
+            (0, Vec::new())
         }
         WM_TIMER => {
             if wparam == TIMER_ID {
                 state.on_timer();
             }
-            0
+            (0, mem::take(&mut state.pending_win_actions))
         }
         WM_PAINT => {
             if state.needs_redraw {
@@ -1002,7 +1059,7 @@ unsafe extern "system" fn wnd_proc(
                 );
             }
             EndPaint(hwnd, &ps);
-            0
+            (0, mem::take(&mut state.pending_win_actions))
         }
         WM_MOUSEMOVE => {
             let mx = loword(lparam as usize) as f32;
@@ -1022,7 +1079,7 @@ unsafe extern "system" fn wnd_proc(
                 state.needs_redraw = true;
                 InvalidateRect(hwnd, ptr::null(), 0);
             }
-            0
+            (0, Vec::new())
         }
         WM_MOUSELEAVE => {
             state.tracking_mouse = false;
@@ -1031,7 +1088,7 @@ unsafe extern "system" fn wnd_proc(
                 state.needs_redraw = true;
                 InvalidateRect(hwnd, ptr::null(), 0);
             }
-            0
+            (0, Vec::new())
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             let mx = loword(lparam as usize) as f32;
@@ -1040,7 +1097,7 @@ unsafe extern "system" fn wnd_proc(
             if state.needs_redraw {
                 InvalidateRect(hwnd, ptr::null(), 0);
             }
-            0
+            (0, mem::take(&mut state.pending_win_actions))
         }
         WM_RBUTTONDOWN => {
             let mx = loword(lparam as usize) as f32;
@@ -1049,7 +1106,7 @@ unsafe extern "system" fn wnd_proc(
             if state.needs_redraw {
                 InvalidateRect(hwnd, ptr::null(), 0);
             }
-            0
+            (0, mem::take(&mut state.pending_win_actions))
         }
         WM_MOUSEWHEEL => {
             let delta = hiword(wparam);
@@ -1062,7 +1119,7 @@ unsafe extern "system" fn wnd_proc(
             if state.needs_redraw {
                 InvalidateRect(hwnd, ptr::null(), 0);
             }
-            0
+            (0, mem::take(&mut state.pending_win_actions))
         }
         WM_CHAR => {
             if let Some(ch) = char::from_u32(wparam as u32) {
@@ -1071,14 +1128,14 @@ unsafe extern "system" fn wnd_proc(
                     InvalidateRect(hwnd, ptr::null(), 0);
                 }
             }
-            0
+            (0, mem::take(&mut state.pending_win_actions))
         }
         WM_KEYDOWN => {
             state.on_keydown(wparam as u16, lparam);
             if state.needs_redraw {
                 InvalidateRect(hwnd, ptr::null(), 0);
             }
-            0
+            (0, mem::take(&mut state.pending_win_actions))
         }
         WM_CLOSE => {
             if state.pending_screenshot {
@@ -1086,15 +1143,24 @@ unsafe extern "system" fn wnd_proc(
             }
             KillTimer(hwnd, TIMER_ID);
             PostQuitMessage(0);
-            0
+            (0, Vec::new())
         }
         WM_DESTROY => {
             KillTimer(hwnd, TIMER_ID);
             PostQuitMessage(0);
-            0
+            (0, Vec::new())
         }
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        _ => {
+            drop(state);
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+    };
+
+    drop(state);
+    if !deferred.is_empty() {
+        execute_deferred_actions(hwnd, deferred);
     }
+    result
 }
 
 pub fn run(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
@@ -1124,7 +1190,7 @@ pub fn run(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
     );
     let last_show_procs = collector.show_top_processes;
 
-    let mut state = Box::new(WinAppState {
+    let state = Box::new(RefCell::new(WinAppState {
         hwnd: ptr::null_mut(),
         collector,
         renderer: MrtgRenderer::new(init_w, init_h),
@@ -1159,7 +1225,8 @@ pub fn run(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
         last_click_time: None,
         last_click_pos: (0.0, 0.0),
         last_click_card: None,
-    });
+        pending_win_actions: Vec::new(),
+    }));
 
     unsafe {
         let hinstance = GetModuleHandleW(ptr::null());
@@ -1226,7 +1293,7 @@ pub fn run(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
         };
         let (win_w, win_h) = client_to_window_size(init_w, init_h, style, ex_style);
 
-        let state_raw: *mut WinAppState = &mut *state;
+        let state_raw: *const RefCell<WinAppState> = &*state;
         let hwnd = CreateWindowExW(
             ex_style,
             class_name.as_ptr(),
@@ -1248,18 +1315,21 @@ pub fn run(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
             return Err("No se pudo crear la ventana Win32".into());
         }
 
-        state.hwnd = hwnd;
-        let mut crect: RECT = mem::zeroed();
-        if GetClientRect(hwnd, &mut crect) != 0 {
-            let cw = (crect.right - crect.left).max(1) as u32;
-            let ch = (crect.bottom - crect.top).max(1) as u32;
-            state.cur_w = cw;
-            state.cur_h = ch;
-            state.renderer.resize(cw, ch);
+        {
+            let mut st = state.borrow_mut();
+            st.hwnd = hwnd;
+            let mut crect: RECT = mem::zeroed();
+            if GetClientRect(hwnd, &mut crect) != 0 {
+                let cw = (crect.right - crect.left).max(1) as u32;
+                let ch = (crect.bottom - crect.top).max(1) as u32;
+                st.cur_w = cw;
+                st.cur_h = ch;
+                st.renderer.resize(cw, ch);
+            }
+            let mut wrect: RECT = mem::zeroed();
+            let _ = GetWindowRect(hwnd, &mut wrect);
+            st.max_win_h = query_monitor_work_height(hwnd);
         }
-        let mut wrect: RECT = mem::zeroed();
-        let _ = GetWindowRect(hwnd, &mut wrect);
-        state.max_win_h = query_monitor_work_height(hwnd);
 
         ShowWindow(hwnd, SW_SHOW);
         SetTimer(hwnd, TIMER_ID, TIMER_INTERVAL_MS, None);

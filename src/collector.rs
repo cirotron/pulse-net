@@ -1985,6 +1985,7 @@ pub(crate) fn parse_proc_net_dev_bytes(
         return None;
     }
     let mut out = Vec::new();
+    let mut saw_any_iface_line = false;
     for line_bytes in lines {
         let Ok(line) = std::str::from_utf8(line_bytes) else {
             continue;
@@ -1993,8 +1994,11 @@ pub(crate) fn parse_proc_net_dev_bytes(
             continue;
         };
         let iface = iface_raw.trim();
-        if iface.is_empty()
-            || iface == "lo"
+        if iface.is_empty() {
+            continue;
+        }
+        saw_any_iface_line = true;
+        if iface == "lo"
             || iface.starts_with("veth")
             || iface.starts_with("br-")
             || iface.starts_with("docker")
@@ -2018,6 +2022,9 @@ pub(crate) fn parse_proc_net_dev_bytes(
             _ => None,
         };
         out.push((iface.to_string(), counters));
+    }
+    if !saw_any_iface_line {
+        return None;
     }
     Some(out)
 }
@@ -3929,10 +3936,17 @@ mod tests {
             parsed[2],
             ("wlp3s0".to_string(), Some((3000, 30, 4000, 40)))
         );
-        // B15: contenido vacío o truncado devuelve None y no borra interfaces existentes
+        // B15 / B08: contenido vacío o truncado (incluso con ambas cabeceras pero sin ninguna interfaz) devuelve None
         assert!(parse_proc_net_dev_bytes(b"").is_none());
         assert!(parse_proc_net_dev_bytes(b"Inter-| Receive\n").is_none());
+        assert!(parse_proc_net_dev_bytes(b"Inter-| Receive\n face |bytes\n").is_none());
         assert!(parse_proc_net_dev_bytes(b"linea invalida\notra invalida\n").is_none());
+        assert_eq!(
+            parse_proc_net_dev_bytes(
+                b"Inter-| Receive\n face |bytes\n  lo: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n"
+            ),
+            Some(Vec::new())
+        );
 
         let mut b12_col = NetworkCollector::new();
         b12_col.interfaces.clear();

@@ -1853,14 +1853,18 @@ impl PulseNetRenderer {
         } else {
             ""
         };
+        #[cfg(windows)]
+        let (proc_src_long, proc_src_short) = ("IP Helper", "API");
+        #[cfg(not(windows))]
+        let (proc_src_long, proc_src_short) = ("ss -tupn", "ss");
         let title_full = match filter_iface {
             Some(name) => format!(
                 "⚡ Procesos y Sockets Activos ({}){} — [P] ocultar",
                 name, post_tag
             ),
             None => format!(
-                "⚡ Procesos y Sockets Activos (ss -tupn){} — [P] ocultar",
-                post_tag
+                "⚡ Procesos y Sockets Activos ({}){} — [P] ocultar",
+                proc_src_long, post_tag
             ),
         };
         let title = if self.measure_text(&title_full, 11.5) <= max_title_w {
@@ -1873,7 +1877,7 @@ impl PulseNetRenderer {
             };
             let title_short = match filter_iface {
                 Some(name) => format!("⚡ Procesos ({}){} — [P]", name, short_post),
-                None => format!("⚡ Procesos (ss){} — [P]", short_post),
+                None => format!("⚡ Procesos ({}){} — [P]", proc_src_short, short_post),
             };
             self.fit_text_to_width(&title_short, 11.5, max_title_w)
         };
@@ -1890,11 +1894,11 @@ impl PulseNetRenderer {
 
         match process_status {
             ProcessQueryStatus::Loading => {
-                let msg = self.fit_text_to_width(
-                    "Consultando sockets activos (ss -tupn)...",
-                    11.0,
-                    max_body_w,
-                );
+                #[cfg(windows)]
+                let loading_txt = "Consultando sockets activos (IP Helper API)...";
+                #[cfg(not(windows))]
+                let loading_txt = "Consultando sockets activos (ss -tupn)...";
+                let msg = self.fit_text_to_width(loading_txt, 11.0, max_body_w);
                 self.draw_text(&msg, x + 12.0, y + 36.0, 11.0, pal.text_muted);
                 return;
             }
@@ -1908,11 +1912,11 @@ impl PulseNetRenderer {
                 return;
             }
             ProcessQueryStatus::SsFailed => {
-                let msg = self.fit_text_to_width(
-                    "Error al ejecutar 'ss -tupn' (verificá permisos o iproute2).",
-                    11.0,
-                    max_body_w,
-                );
+                #[cfg(windows)]
+                let failed_txt = "Error al consultar tablas TCP/UDP de Windows (IP Helper API).";
+                #[cfg(not(windows))]
+                let failed_txt = "Error al ejecutar 'ss -tupn' (verificá permisos o iproute2).";
+                let msg = self.fit_text_to_width(failed_txt, 11.0, max_body_w);
                 self.draw_text(&msg, x + 12.0, y + 36.0, 11.0, pal.text_alert);
                 return;
             }
@@ -1921,6 +1925,12 @@ impl PulseNetRenderer {
 
         if let Some(name) = filter_iface {
             if !ip_map_available {
+                #[cfg(windows)]
+                let raw = format!(
+                    "No se pudo filtrar sockets por {} (falló GetAdaptersAddresses).",
+                    name
+                );
+                #[cfg(not(windows))]
                 let raw = format!(
                     "No se pudo filtrar sockets por {} ('ip' no disponible o falló).",
                     name

@@ -5,15 +5,17 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
 use windows_sys::core::GUID;
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_BUFFER_OVERFLOW, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS,
+};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     FreeMibTable, GetAdaptersAddresses, GetExtendedTcpTable, GetExtendedUdpTable, GetIfTable2,
-    GetIpForwardTable2, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
-    IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211, IF_TYPE_PROP_VIRTUAL, IF_TYPE_SOFTWARE_LOOPBACK,
-    IF_TYPE_TUNNEL, IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2, MIB_IF_TABLE2, MIB_IPFORWARD_TABLE2,
-    MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
-    MIB_UDP6ROW_OWNER_PID, MIB_UDP6TABLE_OWNER_PID, MIB_UDPROW_OWNER_PID, MIB_UDPTABLE_OWNER_PID,
-    TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
+    GetIpForwardTable2, GetIpInterfaceTable, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
+    GAA_FLAG_SKIP_MULTICAST, IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211, IF_TYPE_PROP_VIRTUAL,
+    IF_TYPE_SOFTWARE_LOOPBACK, IF_TYPE_TUNNEL, IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2, MIB_IF_TABLE2,
+    MIB_IPFORWARD_TABLE2, MIB_IPINTERFACE_TABLE, MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID,
+    MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID, MIB_UDP6ROW_OWNER_PID, MIB_UDP6TABLE_OWNER_PID,
+    MIB_UDPROW_OWNER_PID, MIB_UDPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
 };
 use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows_sys::Win32::NetworkManagement::WiFi::{
@@ -382,7 +384,7 @@ impl NetworkCollector {
 
         self.tick_counter += 1;
         if inserted_new || removed_any || self.tick_counter % 3 == 1 {
-            self.apply_virtual_inherited_speeds();
+            self.apply_virtual_inherited_speeds(if read_ok { Some(now) } else { None });
             self.dispatch_wifi_probe(now);
         }
 
@@ -415,6 +417,7 @@ impl NetworkCollector {
     fn apply_wifi_results(&mut self, res: WifiProbeResult) -> bool {
         let mut changed = false;
         let mut updated_wifi: BTreeMap<String, (f64, bool)> = BTreeMap::new();
+        let mut any_newer = false;
 
         for (name, iface) in self.interfaces.iter_mut() {
             if !iface.is_wifi {
@@ -427,52 +430,104 @@ impl NetworkCollector {
                 .last_wifi_probe_ts
                 .map(|prev| res.requested_at >= prev)
                 .unwrap_or(true);
-            if let Some(info) = res.by_guid.get(guid) {
-                let best_mbps = info.tx_phy_mbps.max(info.rx_phy_mbps);
-                let (new_bps, new_known) = if info.connected && best_mbps > 0.0 {
-                    (best_mbps * 1_000_000.0, true)
-                } else if iface.speed_known {
-                    (iface.negotiated_bps, true)
-                } else {
-                    (100_000_000.0, false)
+            let (new_ssid, new_signal, new_tx, new_rx, new_bps, new_known) =
+                match res.by_guid.get(guid) {
+                    Some(info) if info.connected => {
+                        let best_mbps = info.tx_phy_mbps.max(info.rx_phy_mbps);
+                        if best_mbps > 0.0 {
+                            (
+                                info.ssid.clone(),
+                                info.signal_dbm,
+                                info.tx_phy_mbps,
+                                info.rx_phy_mbps,
+                                best_mbps * 1_000_000.0,
+                                true,
+                            )
+                        } else {
+                            (
+                                info.ssid.clone(),
+                                info.signal_dbm,
+                                0.0,
+                                0.0,
+                                100_000_000.0,
+                                false,
+                            )
+                        }
+                    }
+                    // Desconectada o fallo de WlanQueryInterface: limpiar telemetría previa
+                    Some(_) | None => (String::new(), None, 0.0, 0.0, 100_000_000.0, false),
                 };
 
-                if let Some(sample) = iface
-                    .history
-                    .iter_mut()
-                    .rev()
-                    .find(|s| s.timestamp == Some(res.requested_at))
-                {
-                    sample.negotiated_bps = new_bps;
-                    sample.speed_known = new_known;
-                }
-                updated_wifi.insert(name.clone(), (new_bps, new_known));
+            if let Some(sample) = iface
+                .history
+                .iter_mut()
+                .rev()
+                .find(|s| s.timestamp == Some(res.requested_at))
+            {
+                sample.negotiated_bps = new_bps;
+                sample.speed_known = new_known;
+            }
+            updated_wifi.insert(name.clone(), (new_bps, new_known));
 
-                if is_newer {
-                    iface.last_wifi_probe_ts = Some(res.requested_at);
-                    if iface.ssid != info.ssid
-                        || iface.signal_dbm != info.signal_dbm
-                        || (iface.negotiated_bps - new_bps).abs() > 1.0
-                        || iface.speed_known != new_known
-                    {
-                        changed = true;
-                    }
-                    iface.ssid = info.ssid.clone();
-                    iface.signal_dbm = info.signal_dbm;
-                    if info.tx_phy_mbps > 0.0 {
-                        iface.tx_phy_mbps = info.tx_phy_mbps;
-                    }
-                    if info.rx_phy_mbps > 0.0 {
-                        iface.rx_phy_mbps = info.rx_phy_mbps;
-                    }
-                    iface.negotiated_bps = new_bps;
-                    iface.speed_known = new_known;
+            if is_newer {
+                any_newer = true;
+                iface.last_wifi_probe_ts = Some(res.requested_at);
+                if iface.ssid != new_ssid
+                    || iface.signal_dbm != new_signal
+                    || (iface.negotiated_bps - new_bps).abs() > 1.0
+                    || iface.speed_known != new_known
+                {
+                    changed = true;
                 }
+                iface.ssid = new_ssid;
+                iface.signal_dbm = new_signal;
+                iface.tx_phy_mbps = new_tx;
+                iface.rx_phy_mbps = new_rx;
+                iface.negotiated_bps = new_bps;
+                iface.speed_known = new_known;
             }
         }
 
         if !updated_wifi.is_empty() {
-            self.apply_virtual_inherited_speeds();
+            // Propagar corrección histórica a muestras virtuales en `res.requested_at`
+            for iface in self.interfaces.values_mut() {
+                if iface.duplex == DuplexMode::Virtual {
+                    if let Some(sample) = iface
+                        .history
+                        .iter_mut()
+                        .rev()
+                        .find(|s| s.timestamp == Some(res.requested_at))
+                    {
+                        let target_src: Option<&str> = match &sample.speed_origin {
+                            SampleSpeedOrigin::OwnOrPhysical => None,
+                            SampleSpeedOrigin::Inherited(src) => Some(src.as_str()),
+                            SampleSpeedOrigin::PendingInherited(Some(expected)) => {
+                                Some(expected.as_str())
+                            }
+                            SampleSpeedOrigin::PendingInherited(None) => None,
+                        };
+                        if let Some((src, bps, known)) = target_src.and_then(|s| {
+                            updated_wifi
+                                .get(s)
+                                .copied()
+                                .map(|(bps, known)| (s.to_string(), bps, known))
+                        }) {
+                            sample.negotiated_bps = bps;
+                            sample.speed_known = known;
+                            sample.uses_wifi_rules = true;
+                            sample.uses_shared_medium = true;
+                            sample.speed_origin = SampleSpeedOrigin::Inherited(src);
+                        }
+                    }
+                }
+            }
+        }
+
+        if any_newer {
+            self.apply_virtual_inherited_speeds(None);
+        }
+
+        if !updated_wifi.is_empty() || any_newer {
             for iface in self.interfaces.values_mut() {
                 let prev_sat = iface.is_saturated;
                 iface.update_saturation();
@@ -484,7 +539,7 @@ impl NetworkCollector {
         changed
     }
 
-    fn apply_virtual_inherited_speeds(&mut self) {
+    fn apply_virtual_inherited_speeds(&mut self, sample_ts: Option<BootInstant>) {
         let default_ifindexes = query_default_route_ifindexes();
 
         // Mapear ifindex -> (nombre, speed_bps, speed_known, duplex) para físicas activas
@@ -553,6 +608,27 @@ impl NetworkCollector {
                     iface.speed_known = false;
                     iface.tx_phy_mbps = 0.0;
                     iface.rx_phy_mbps = 0.0;
+                }
+                if let Some(ts) = sample_ts {
+                    let uses_wifi = iface.uses_wifi_rules();
+                    let uses_shared = iface.uses_shared_medium();
+                    let new_origin = if iface.speed_known {
+                        match &iface.inherited_speed_source {
+                            Some(src) => SampleSpeedOrigin::Inherited(src.clone()),
+                            None => SampleSpeedOrigin::PendingInherited(None),
+                        }
+                    } else {
+                        SampleSpeedOrigin::PendingInherited(iface.inherited_speed_source.clone())
+                    };
+                    if let Some(last) = iface.history.back_mut() {
+                        if last.timestamp == Some(ts) {
+                            last.negotiated_bps = iface.negotiated_bps;
+                            last.speed_known = iface.speed_known;
+                            last.uses_wifi_rules = uses_wifi;
+                            last.uses_shared_medium = uses_shared;
+                            last.speed_origin = new_origin;
+                        }
+                    }
                 }
             }
         }
@@ -792,7 +868,27 @@ fn query_windows_wlan_info() -> BTreeMap<[u8; 16], WinWifiInfo> {
     out
 }
 
+fn query_interface_metrics() -> BTreeMap<(u16, u32), u32> {
+    let mut out = BTreeMap::new();
+    let mut table_ptr: *mut MIB_IPINTERFACE_TABLE = ptr::null_mut();
+    let rc = unsafe { GetIpInterfaceTable(AF_UNSPEC, &mut table_ptr) };
+    if rc != ERROR_SUCCESS || table_ptr.is_null() {
+        return out;
+    }
+    unsafe {
+        let count = (*table_ptr).NumEntries as usize;
+        let rows_ptr = (*table_ptr).Table.as_ptr();
+        for i in 0..count {
+            let row = &*rows_ptr.add(i);
+            out.insert((row.Family, row.InterfaceIndex), row.Metric);
+        }
+        FreeMibTable(table_ptr as *const _);
+    }
+    out
+}
+
 fn query_default_route_ifindexes() -> Vec<u32> {
+    let iface_metrics = query_interface_metrics();
     let mut table_ptr: *mut MIB_IPFORWARD_TABLE2 = ptr::null_mut();
     let rc = unsafe { GetIpForwardTable2(AF_UNSPEC, &mut table_ptr) };
     if rc != ERROR_SUCCESS || table_ptr.is_null() {
@@ -805,7 +901,14 @@ fn query_default_route_ifindexes() -> Vec<u32> {
         for i in 0..count {
             let row = &*rows_ptr.add(i);
             if row.DestinationPrefix.PrefixLength == 0 {
-                routes.push((row.Metric, row.InterfaceIndex));
+                let fam = row.DestinationPrefix.Prefix.si_family;
+                let if_metric = iface_metrics
+                    .get(&(fam, row.InterfaceIndex))
+                    .copied()
+                    .unwrap_or(0);
+                // Windows calcula la métrica efectiva como Metric de ruta + Metric de interfaz
+                let eff_metric = row.Metric.saturating_add(if_metric);
+                routes.push((eff_metric, row.InterfaceIndex));
             }
         }
         FreeMibTable(table_ptr as *const _);
@@ -824,9 +927,10 @@ fn query_windows_ip_map() -> (bool, BTreeMap<String, Vec<String>>) {
     let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
     let mut buf_len = 16384u32;
-    let mut buf = vec![0u8; buf_len as usize];
+    // Vec<u64> garantiza alineación de 8 bytes requerida por IP_ADAPTER_ADDRESSES_LH
+    let mut buf = vec![0u64; (buf_len as usize).div_ceil(8)];
 
-    for _ in 0..3 {
+    for _ in 0..4 {
         let rc = unsafe {
             GetAdaptersAddresses(
                 AF_UNSPEC as u32,
@@ -884,8 +988,8 @@ fn query_windows_ip_map() -> (bool, BTreeMap<String, Vec<String>>) {
                 }
             }
             return (true, map);
-        } else if rc == ERROR_INSUFFICIENT_BUFFER {
-            buf.resize(buf_len as usize, 0);
+        } else if rc == ERROR_BUFFER_OVERFLOW || rc == ERROR_INSUFFICIENT_BUFFER {
+            buf.resize((buf_len as usize).div_ceil(8), 0);
         } else {
             return (false, map);
         }
@@ -1095,7 +1199,7 @@ fn query_windows_sockets(
     (ProcessQueryStatus::Ready, list)
 }
 
-fn fetch_tcp_table(family: u32) -> Option<Vec<u8>> {
+fn fetch_tcp_table(family: u32) -> Option<Vec<u64>> {
     let mut size = 0u32;
     let _ = unsafe {
         GetExtendedTcpTable(
@@ -1110,8 +1214,9 @@ fn fetch_tcp_table(family: u32) -> Option<Vec<u8>> {
     if size == 0 {
         return None;
     }
-    let mut buf = vec![0u8; size as usize + 1024];
-    let mut cur_size = buf.len() as u32;
+    let byte_len = size as usize + 1024;
+    let mut buf = vec![0u64; byte_len.div_ceil(8)];
+    let mut cur_size = (buf.len() * 8) as u32;
     let rc = unsafe {
         GetExtendedTcpTable(
             buf.as_mut_ptr() as *mut _,
@@ -1129,7 +1234,7 @@ fn fetch_tcp_table(family: u32) -> Option<Vec<u8>> {
     }
 }
 
-fn fetch_udp_table(family: u32) -> Option<Vec<u8>> {
+fn fetch_udp_table(family: u32) -> Option<Vec<u64>> {
     let mut size = 0u32;
     let _ = unsafe {
         GetExtendedUdpTable(
@@ -1144,8 +1249,9 @@ fn fetch_udp_table(family: u32) -> Option<Vec<u8>> {
     if size == 0 {
         return None;
     }
-    let mut buf = vec![0u8; size as usize + 1024];
-    let mut cur_size = buf.len() as u32;
+    let byte_len = size as usize + 1024;
+    let mut buf = vec![0u64; byte_len.div_ceil(8)];
+    let mut cur_size = (buf.len() * 8) as u32;
     let rc = unsafe {
         GetExtendedUdpTable(
             buf.as_mut_ptr() as *mut _,

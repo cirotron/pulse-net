@@ -14,11 +14,11 @@
   <img src="assets/screenshot.png" alt="Captura de pantalla de Pulse-Net mostrando tráfico Wi-Fi Half-Duplex y Ethernet Gigabit" width="880" />
 </p>
 
-Monitor gráfico nativo ultraliviano para Linux escrito en **Rust**, parte integral de la **Suite Pulse** (en homenaje al clásico *Pulse* de BeOS y OS/2 Warp, sumado a la ingeniería de Solaris, IRIX, NeXTSTEP y Windows NT; con estética visual clásica inspirada en **MRTG** de Tobi Oetiker).
+Monitor gráfico nativo ultraliviano para **Linux (X11)** y **Windows (Win32)** escrito en **Rust**, parte integral de la **Suite Pulse** (en homenaje al clásico *Pulse* de BeOS y OS/2 Warp, sumado a la ingeniería de Solaris, IRIX, NeXTSTEP y Windows NT; con estética visual clásica inspirada en **MRTG** de Tobi Oetiker).
 
 `pulse-net` está diseñado para monitorear el tráfico **RX / TX** de cada interfaz de red con **escala fija (`Unscaled`) donde el 100% equivale a la capacidad negociada del vínculo o al ancho de banda contratado al ISP**, contemplando enlaces **Half-Duplex (Wi-Fi 802.11 CSMA/CA)** y **Full-Duplex (Ethernet)**.
 
-Gracias a su pipeline 2D puro en CPU (`tiny-skia` + `ab_glyph` + `x11rb`, sin dependencias de Vulkan ni OpenGL), opera con una huella aproximada de **8–12 MB de RAM RSS** y **~1–3% de CPU** (≈2.2% típico; ver [comparativa completa](docs/BENCHMARKS_AND_COMPARISON.md)).
+Gracias a su pipeline 2D puro en CPU (`tiny-skia` + `ab_glyph` + `x11rb` en Linux o Win32 `StretchDIBits` en Windows, sin dependencias de Vulkan ni OpenGL), opera con una huella aproximada de **8–12 MB de RAM RSS** y **~1–3% de CPU** (≈2.2% típico; ver [comparativa completa](docs/BENCHMARKS_AND_COMPARISON.md)).
 
 El proyecto está unificado en una única rama de desarrollo principal (**`main`**) con soporte **multi-call y flag `--minimal`**:
 * **Modo Completo (`pulse-net` o `pnet`):** Incluye todos los chiches visuales e interactivos inspirados en **Solaris, NeXTSTEP/macOS, OS/2 Warp, BeOS, IRIX, BSD/X11 y Windows NT-11**.
@@ -63,16 +63,16 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
    - La ventana se colapsa a una pequeña baldosa de 270×125 px, fija el estado *Always-on-Top* (`_NET_WM_STATE_ABOVE`) y presenta un sparkline de alta densidad de la **primera interfaz visible** según el filtro activo, ideal para anclar en una esquina del monitor.
 
 8. **Pausa y Exploración de Historial (*Time-Freeze & Crosshair* de IRIX PCP — Tecla `Espacio`):**
-   - Congela el gráfico y el cajón de procesos mediante un snapshot (si abrís el cajón estando ya en pausa, o si estaba en estado `Loading` al pausar, al completarse se muestra con la etiqueta `[actuales, post-pausa]`). Al mover el mouse sobre el área de trazado (en modo completo), se despliega una línea vertical de mira (*crosshair*) con un tooltip que muestra el tiempo transcurrido respecto de la última muestra congelada (`Hace 84s`), la velocidad formateada (`bps`/`Kbps`/`Mbps`/`Gbps`) y el porcentaje de ocupación (contra el techo PHY/Goodput de ese instante en esos modos, o contra la escala fija/auto-escala activa).
+   - Congela el gráfico y el cajón de procesos mediante un snapshot (si abrís el cajón estando ya en pausa, o si estaba en estado `Loading` al pausar, al completarse se muestra con la etiqueta `[actuales, post-pausa]`). Al mover el mouse sobre el área de trazado (en modo completo), se despliega una línea vertical de mira (*crosshair*) con un tooltip que muestra el tiempo transcurrido respecto del instante de referencia congelado (`window_now` / última muestra, `Hace 84s`), la velocidad formateada (`bps`/`Kbps`/`Mbps`/`Gbps`) y el porcentaje de ocupación (contra el techo PHY/Goodput de ese instante en esos modos, o contra la escala fija/auto-escala activa).
 
 9. **Escala Logarítmica Opcional (estilo `iftop` — Tecla `L`):**
    - Mapeo matemático $\log_{10}$ (piso 1 Kbps) con marcas de red de 1 Kbps a 1 Gbps en estilo clásico (y en estilo `wmnet`, `10 Kbps`, `1 Mbps` y `100 Mbps` por mitad cuando hay margen vertical suficiente sin pisar la línea central del 100%, por lo que `100 Mbps` aparece por encima de ~1,48 Gbps en altura estándar), permitiendo visualizar simultáneamente micro-tráfico (SSH, DNS, pings) junto a descargas masivas.
 
 10. **Cajón de Procesos y Conexiones Activas (Windows Resource Monitor `resmon` — Tecla `P`):**
-    - Panel inferior desplegable que consulta sockets activos en segundo plano (`ss -tupn`, asociados heurísticamente a cada interfaz por dirección IP local vía `ip`), ordenándolos por `ESTAB` y cola activa (`Recv-Q + Send-Q`) y filtrándolos por interfaz cuando hay una sola tarjeta visible (marcando con `~` las conexiones cuya IP local está asignada a varias interfaces). Sin privilegios de `root`, Linux oculta el nombre y PID de procesos de otros usuarios (mostrados como `desconocido`).
+    - Panel inferior desplegable que consulta sockets activos en segundo plano (`ss -tupn` + `ip` en Linux; `GetExtendedTcpTable`/`GetExtendedUdpTable` + `GetAdaptersAddresses` en Windows), asociados heurísticamente a cada interfaz por dirección IP local, ordenándolos por `ESTAB` (y en Linux además por cola activa `Recv-Q + Send-Q`; en Windows la tabla IP Helper no expone bytes en cola) y filtrándolos por interfaz cuando hay una sola tarjeta visible (marcando con `~` las conexiones cuya IP local está asignada a varias interfaces). Sin privilegios elevados, el SO oculta el nombre/PID de procesos protegidos o de otros usuarios (mostrados como `desconocido`).
 
 11. **Capturas PNG Nativas y Menú Contextual (Tecla `S` / `F12` o Clic Derecho):**
-    - Guarda una captura limpia de la ventana en formato `.png` directamente desde el framebuffer en memoria (`tiny-skia`, sin subprocesos externos) en `$XDG_PICTURES_DIR` (o la ruta `XDG_PICTURES_DIR` de `$XDG_CONFIG_HOME/user-dirs.dirs` / `~/.config/user-dirs.dirs`, luego `~/Imágenes`, `~/Pictures`, `$HOME` o `.`), con nombre `pulse-net_YYYY-MM-DD_HH-MM-SS.png`, aviso temporal en ventana y ruta impresa por `stdout`. El menú contextual con clic derecho ofrece acceso rápido a la captura y a los modos principales.
+    - Guarda una captura limpia de la ventana en formato `.png` directamente desde el framebuffer en memoria (`tiny-skia`, sin subprocesos externos) en `$XDG_PICTURES_DIR` en Linux (o la ruta `XDG_PICTURES_DIR` de `$XDG_CONFIG_HOME/user-dirs.dirs` / `~/.config/user-dirs.dirs`, luego `~/Imágenes`, `~/Pictures`, `$HOME` o `.`) y en `%USERPROFILE%\Pictures` en Windows (luego `Imágenes`, `Desktop`, `%USERPROFILE%` o `.`), con nombre `pulse-net_YYYY-MM-DD_HH-MM-SS.png`, aviso temporal en ventana y ruta impresa por `stdout`. El menú contextual con clic derecho ofrece acceso rápido a la captura y a los modos principales.
 
 ---
 
@@ -156,10 +156,15 @@ pnet --classic --all
 ## Requisitos, Compilación e Integración de Escritorio
 
 ### Requisitos
-* **Sistema:** Linux con servidor X11 o XWayland.
-* **Compilación:** Rust `1.88` o superior (`rust-version = "1.88"`).
-* **Fuente TrueType monoespaciada:** Requerida para renderizar texto (`DejaVu Sans Mono`, `Liberation Mono` o cualquier fuente devuelta por `fc-match monospace`). Si no hay ninguna instalada, la ventana abre pero sin texto.
-* **Opcionales en tiempo de ejecución:**
+* **Sistema:**
+  * **Linux:** servidor X11 o XWayland.
+  * **Windows:** Windows 10/11 (x86_64) con Win32, IP Helper API y WLAN API nativas (sin dependencias externas).
+* **Compilación:** Rust `1.88` o superior (`rust-version = "1.88"`). En Windows se requiere el toolchain MSVC (`x86_64-pc-windows-msvc` + Visual Studio Build Tools) o MinGW-w64 (`x86_64-pc-windows-gnu`).
+* **Fuente TrueType monoespaciada:**
+  * En Linux: `DejaVu Sans Mono`, `Liberation Mono` o cualquier fuente devuelta por `fc-match monospace`.
+  * En Windows: `Consolas`, `Lucida Console` o `Courier New` (incluidas de serie en `%WINDIR%\Fonts`).
+  * Si no se encuentra ninguna fuente válida, la ventana abre pero sin texto.
+* **Opcionales en tiempo de ejecución (Linux):**
   * `iw` (para consultar el bitrate PHY negociado en interfaces Wi-Fi vía `nl80211`).
   * `ip` y `ss` del paquete `iproute2` (para el cajón de procesos y sockets activos con la tecla `P`, filtrado por interfaz).
 
@@ -168,20 +173,23 @@ pnet --classic --all
 cargo build --release
 ```
 
-Esto genera dos binarios nativos optimizados (`lto`, `strip`, `panic = "abort"`, ~1,4 MB cada uno) en `target/release/`:
-* `target/release/pulse-net`
-* `target/release/pnet`
+Esto genera dos binarios nativos optimizados (`lto`, `strip`, `panic = "abort"`, ~1–1,4 MB cada uno) en `target/release/`:
+* **Linux:** `target/release/pulse-net` y `target/release/pnet`
+* **Windows:** `target/release/pulse-net.exe` y `target/release/pnet.exe` (con ícono embebido y subsistema GUI sin consola trasera)
 
-Para instalarlos en `~/.local/bin/` junto con los alias minimalistas (asegurate de que `~/.local/bin` esté en el `PATH` de tu sesión gráfica para que el lanzador `.desktop` arranque correctamente):
+En Linux, para instalarlos en `~/.local/bin/` junto con los alias minimalistas (y opcionalmente los legados `mrtg-rust` / `mrtg-minimal`; asegurate de que `~/.local/bin` esté en el `PATH` de tu sesión gráfica para que el lanzador `.desktop` arranque correctamente):
 ```bash
 mkdir -p ~/.local/bin
 install -m 755 target/release/pulse-net target/release/pnet ~/.local/bin/
 ln -sf ~/.local/bin/pulse-net ~/.local/bin/pulse-net-minimal
 ln -sf ~/.local/bin/pulse-net ~/.local/bin/pnet-min
+# Alias legados opcionales:
+ln -sf ~/.local/bin/pulse-net ~/.local/bin/mrtg-rust
+ln -sf ~/.local/bin/pulse-net ~/.local/bin/mrtg-minimal
 ```
 
 ### Íconos e Integración de Escritorio
-* **Activos incluidos en el repositorio:** Ícono vectorial en [`assets/pulse-net.svg`](assets/pulse-net.svg), versión raster 128×128 en [`assets/pulse-net.png`](assets/pulse-net.png) y lanzador de escritorio en [`assets/pulse-net.desktop`](assets/pulse-net.desktop).
+* **Activos incluidos en el repositorio:** Ícono vectorial en [`assets/pulse-net.svg`](assets/pulse-net.svg), versión raster 128×128 en [`assets/pulse-net.png`](assets/pulse-net.png), ícono multi-tamaño para Windows en [`assets/pulse-net.ico`](assets/pulse-net.ico) y lanzador de escritorio Linux en [`assets/pulse-net.desktop`](assets/pulse-net.desktop).
 * **Instalación en el escritorio del usuario:**
   ```bash
   install -Dm 644 assets/pulse-net.svg ~/.local/share/icons/hicolor/scalable/apps/pulse-net.svg

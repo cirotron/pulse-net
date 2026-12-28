@@ -68,6 +68,13 @@ pub(crate) struct AppConfig {
 }
 
 fn print_help() {
+    #[cfg(windows)]
+    let (proc_backend, shot_dest) = ("IP Helper API", "%USERPROFILE%\\Pictures o Desktop");
+    #[cfg(not(windows))]
+    let (proc_backend, shot_dest) = (
+        "ss -tupn",
+        "$XDG_PICTURES_DIR, user-dirs.dirs, ~/Imágenes o ~/Pictures",
+    );
     let _ = writeln!(
         std::io::stdout(),
         "pulse-net (Suite Pulse) — Monitor ultraliviano de interfaces de red con escala fija
@@ -77,11 +84,11 @@ USO:
     pnet [OPCIONES] [INTERFAZ]
 
 ARGUMENTOS:
-    [INTERFAZ]         Opcional: iniciar mostrando solo esta interfaz (ej. eth0, wlan0)
+    [INTERFAZ]         Opcional: iniciar mostrando solo esta interfaz (ej. eth0, wlan0, Wi-Fi)
 
 OPCIONES:
     --minimal                  Iniciar en modo minimalista puro (desactiva LEDs, peak hold, saturación, crosshair y -p)
-    -a, --all                  Mostrar todas las interfaces detectadas, incl. inactivas (excluye lo/veth*/br-*/docker*)
+    -a, --all                  Mostrar todas las interfaces detectadas, incl. inactivas
     -i, --isp <MBPS>           Iniciar con escala fija al ancho de banda ISP en Mbps (ej. --isp 300)
     -c, --classic, --light     Iniciar con el tema claro clásico
     -g, --goodput              Iniciar con el 100% fijado al Goodput estimado CSMA/CA (65% PHY)
@@ -106,13 +113,13 @@ ATAJOS DE TECLADO EN LA VENTANA:
     O                  Alternar estilo de gráfico: Clásico <-> Simétrico Opuesto (wmnet)
     L                  Alternar escala: Lineal <-> Logarítmica (log₁₀)
     M / D              Alternar modo Mini-Desklet flotante compacto (Always-on-top)
-    P                  Mostrar / ocultar cajón de procesos y sockets top (ss -tupn)
+    P                  Mostrar / ocultar cajón de procesos y sockets top ({proc_backend})
     U                  Alternar modos de escala fija / ISP / auto-escala
     H                  Mostrar / ocultar curva de ocupación total Half-Duplex (RX + TX)
     T                  Alternar tema: Oscuro Moderno <-> Claro Clásico
     A                  Mostrar todas las interfaces activas apiladas (y ocultar inactivas DOWN)
     I                  Incluir / ocultar interfaces desconectadas (DOWN)
-    S / F12            Guardar captura de la ventana en PNG ($XDG_PICTURES_DIR, ~/Imágenes o ~/Pictures)
+    S / F12            Guardar captura de la ventana en PNG ({shot_dest})
     ↑ / ↓ / RePág/AvPág Desplazar verticalmente las tarjetas cuando hay más que el alto de pantalla
     1, 2, 3, 4         Ver únicamente la interfaz #1, #2, #3 o #4
     Q / Esc            Salir (o cerrar menú abierto)"
@@ -182,9 +189,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
-    let mut is_minimal_mode = prog_name.ends_with("minimal")
-        || prog_name.ends_with("pnet-min")
-        || prog_name.ends_with("mrtg-minimal");
+    let prog_stem = prog_name
+        .to_ascii_lowercase()
+        .strip_suffix(".exe")
+        .map(str::to_string)
+        .unwrap_or_else(|| prog_name.to_ascii_lowercase());
+    let mut is_minimal_mode = prog_stem.ends_with("minimal")
+        || prog_stem.ends_with("pnet-min")
+        || prog_stem.ends_with("mrtg-minimal");
     let mut filter_mode = FilterMode::AllActive;
     let mut cli_iface_arg: Option<String> = None;
     let mut scale_mode = ScaleMode::UnscaledPhy100;
