@@ -1792,6 +1792,20 @@ impl ScreenshotWorker {
         }
     }
 
+    #[cfg(all(test, windows))]
+    pub(crate) fn new_mock() -> (Self, mpsc::Receiver<tiny_skia::Pixmap>) {
+        let (req_tx, req_rx) = mpsc::sync_channel::<tiny_skia::Pixmap>(2);
+        let (_res_tx, res_rx) = mpsc::channel::<Result<PathBuf, String>>();
+        (
+            Self {
+                req_tx: Some(req_tx),
+                res_rx,
+                handle: None,
+            },
+            req_rx,
+        )
+    }
+
     pub(crate) fn enqueue(&self, pixmap: tiny_skia::Pixmap) -> Result<(), &'static str> {
         let Some(tx) = &self.req_tx else {
             return Err("trabajador de capturas cerrado");

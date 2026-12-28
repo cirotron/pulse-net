@@ -46,7 +46,8 @@ struct WinWifiInfo {
 
 struct WifiProbeResult {
     requested_at: BootInstant,
-    epochs: BTreeMap<String, u64>,
+    /// `(instance_id, link_epoch)` por interfaz al despachar la consulta WLAN
+    epochs: BTreeMap<String, (u64, u64)>,
     by_guid: BTreeMap<[u8; 16], WinWifiInfo>,
 }
 
@@ -427,7 +428,15 @@ impl NetworkCollector {
             return;
         }
         self.wifi_probe_in_flight = true;
-        let epochs = self.wifi_link_epochs.clone();
+        let epochs: BTreeMap<String, (u64, u64)> = self
+            .interfaces
+            .iter()
+            .filter(|(_, i)| i.is_wifi)
+            .map(|(name, i)| {
+                let ep = self.wifi_link_epochs.get(name).copied().unwrap_or(0);
+                (name.clone(), (i.instance_id, ep))
+            })
+            .collect();
         let tx = self.wifi_res_tx.clone();
         thread::spawn(move || {
             let by_guid = query_windows_wlan_info();
@@ -495,8 +504,9 @@ impl NetworkCollector {
             updated_wifi.insert(name.clone(), (new_bps, new_known));
 
             let cur_epoch = self.wifi_link_epochs.get(name).copied().unwrap_or(0);
-            let same_epoch = res.epochs.get(name).copied().unwrap_or(0) == cur_epoch;
-            if is_newer && same_epoch {
+            let same_instance_and_epoch =
+                res.epochs.get(name).copied() == Some((iface.instance_id, cur_epoch));
+            if is_newer && same_instance_and_epoch {
                 any_newer = true;
                 iface.last_wifi_probe_ts = Some(res.requested_at);
                 // B16: si la interfaz ya se desconectó (!iface.is_up) mientras la consulta WLAN
@@ -1415,9 +1425,11 @@ mod tests {
                 connected: true,
             },
         );
+        let mut epochs_ok = BTreeMap::new();
+        epochs_ok.insert("Wi-Fi".to_string(), (0, 0));
         col.apply_wifi_results(WifiProbeResult {
             requested_at: t1,
-            epochs: BTreeMap::new(),
+            epochs: epochs_ok.clone(),
             by_guid,
         });
         let tun_after = col.interfaces.get("Tailscale").unwrap();
@@ -1432,7 +1444,7 @@ mod tests {
         let t2 = t1 + std::time::Duration::from_secs(1);
         col.apply_wifi_results(WifiProbeResult {
             requested_at: t2,
-            epochs: BTreeMap::new(),
+            epochs: epochs_ok.clone(),
             by_guid: BTreeMap::new(),
         });
         let wifi_after = col.interfaces.get("Wi-Fi").unwrap();
@@ -1472,7 +1484,7 @@ mod tests {
         );
         col.apply_wifi_results(WifiProbeResult {
             requested_at: t3,
-            epochs: BTreeMap::new(),
+            epochs: epochs_ok,
             by_guid: late_map,
         });
         let wifi_late = col.interfaces.get("Wi-Fi").unwrap();
@@ -1485,11 +1497,15 @@ mod tests {
         );
         assert!(wifi_late.history.back().unwrap().speed_known);
 
-        // Reconexión rápida (UP -> DOWN -> UP): cambia la época, así que una respuesta vieja
-        // con época 0 no debe restaurar SSID/PHY en el enlace reconectado (época 2).
+        // Reconexión rápida (UP -> DOWN -> UP) y recreación con el mismo nombre (nuevo instance_id):
+        // una respuesta vieja con (instance_id=0, epoch=0) no debe restaurar SSID/PHY.
         let t4 = t3 + std::time::Duration::from_secs(1);
-        col.interfaces.get_mut("Wi-Fi").unwrap().is_up = true;
-        col.wifi_link_epochs.insert("Wi-Fi".to_string(), 2);
+        {
+            let w = col.interfaces.get_mut("Wi-Fi").unwrap();
+            w.is_up = true;
+            w.instance_id = 42; // interfaz recreada con el mismo nombre y época reiniciada a 0
+        }
+        col.wifi_link_epochs.insert("Wi-Fi".to_string(), 0);
         let mut stale_epoch_map = BTreeMap::new();
         stale_epoch_map.insert(
             gb,
@@ -1502,7 +1518,7 @@ mod tests {
             },
         );
         let mut old_epochs = BTreeMap::new();
-        old_epochs.insert("Wi-Fi".to_string(), 0);
+        old_epochs.insert("Wi-Fi".to_string(), (0, 0));
         col.apply_wifi_results(WifiProbeResult {
             requested_at: t4,
             epochs: old_epochs,

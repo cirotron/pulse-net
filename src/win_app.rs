@@ -1385,11 +1385,12 @@ mod tests {
             collector.interfaces.insert(name.to_string(), iface);
         }
 
+        let (screenshot_worker, shot_rx) = ScreenshotWorker::new_mock();
         let mut st = WinAppState {
             hwnd: ptr::null_mut(),
             collector,
             renderer: MrtgRenderer::new(880, 464),
-            screenshot_worker: ScreenshotWorker::new(),
+            screenshot_worker,
             filter_mode: FilterMode::AllActive,
             scale_mode: ScaleMode::UnscaledPhy100,
             scale_type: ScaleType::Linear,
@@ -1460,13 +1461,17 @@ mod tests {
         st.on_keydown(VK_ESCAPE, 0);
         assert!(!st.context_menu.is_open);
 
-        // B14: S seguido de Q vacía pending_screenshot antes de salir
+        // B14: S seguido de Q vacía pending_screenshot y encola el pixmap antes de salir (sin tocar disco)
         st.on_keydown(0x53, 0); // S
         assert!(st.pending_screenshot);
         st.on_keydown(0x51, 0); // Q
         assert!(
             !st.pending_screenshot,
             "Q debe renderizar y encolar la captura pendiente antes de salir"
+        );
+        assert!(
+            shot_rx.try_recv().is_ok(),
+            "El worker simulado debe haber recibido exactamente el framebuffer de la captura"
         );
     }
 }
