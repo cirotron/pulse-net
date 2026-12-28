@@ -46,6 +46,7 @@ struct WinWifiInfo {
 
 struct WifiProbeResult {
     requested_at: BootInstant,
+    epochs: BTreeMap<String, u64>,
     by_guid: BTreeMap<[u8; 16], WinWifiInfo>,
 }
 
@@ -66,6 +67,7 @@ pub struct NetworkCollector {
     tick_counter: u64,
     next_instance_id: u64,
     iface_guids: BTreeMap<String, [u8; 16]>,
+    wifi_link_epochs: BTreeMap<String, u64>,
     wifi_res_tx: Sender<WifiProbeResult>,
     wifi_rx: Receiver<WifiProbeResult>,
     wifi_probe_in_flight: bool,
@@ -110,6 +112,7 @@ impl NetworkCollector {
             tick_counter: 0,
             next_instance_id: 1,
             iface_guids: BTreeMap::new(),
+            wifi_link_epochs: BTreeMap::new(),
             wifi_res_tx,
             wifi_rx: wifi_res_rx,
             wifi_probe_in_flight: false,
@@ -226,11 +229,17 @@ impl NetworkCollector {
                             .map(|prev| now.saturating_duration_since(prev).as_secs_f64())
                             .unwrap_or(dt)
                             .max(0.05);
+                        let prev_up = entry.is_up;
                         entry.ifindex = Some(row.ifindex);
                         entry.is_up = row.is_up;
                         entry.is_wifi = row.is_wifi;
                         entry.duplex = row.duplex;
                         entry.has_own_speed = row.has_own_speed;
+                        if row.is_wifi && prev_up != row.is_up {
+                            let ep = self.wifi_link_epochs.entry(row.name.clone()).or_insert(0);
+                            *ep = ep.wrapping_add(1);
+                            entry.last_wifi_probe_ts = None;
+                        }
                         if row.is_wifi {
                             if !row.is_up {
                                 entry.negotiated_bps = 100_000_000.0;
@@ -242,6 +251,9 @@ impl NetworkCollector {
                             } else if row.has_own_speed && entry.last_wifi_probe_ts.is_none() {
                                 entry.negotiated_bps = row.speed_bps;
                                 entry.speed_known = true;
+                                let mbps = row.speed_bps / 1_000_000.0;
+                                entry.tx_phy_mbps = mbps;
+                                entry.rx_phy_mbps = mbps;
                             }
                         } else if row.has_own_speed {
                             entry.negotiated_bps = row.speed_bps;
@@ -359,6 +371,7 @@ impl NetworkCollector {
             let prev_len = self.interfaces.len();
             self.interfaces.retain(|name, _| seen.contains(name));
             self.iface_guids.retain(|name, _| seen.contains(name));
+            self.wifi_link_epochs.retain(|name, _| seen.contains(name));
             removed_any = self.interfaces.len() < prev_len;
         } else {
             for iface in self.interfaces.values_mut() {
@@ -414,11 +427,13 @@ impl NetworkCollector {
             return;
         }
         self.wifi_probe_in_flight = true;
+        let epochs = self.wifi_link_epochs.clone();
         let tx = self.wifi_res_tx.clone();
         thread::spawn(move || {
             let by_guid = query_windows_wlan_info();
             let _ = tx.send(WifiProbeResult {
                 requested_at,
+                epochs,
                 by_guid,
             });
         });
@@ -479,7 +494,9 @@ impl NetworkCollector {
             }
             updated_wifi.insert(name.clone(), (new_bps, new_known));
 
-            if is_newer {
+            let cur_epoch = self.wifi_link_epochs.get(name).copied().unwrap_or(0);
+            let same_epoch = res.epochs.get(name).copied().unwrap_or(0) == cur_epoch;
+            if is_newer && same_epoch {
                 any_newer = true;
                 iface.last_wifi_probe_ts = Some(res.requested_at);
                 // B16: si la interfaz ya se desconectó (!iface.is_up) mientras la consulta WLAN
@@ -1205,6 +1222,13 @@ fn query_windows_sockets(
         Err(_) => any_failed = true,
     }
 
+    finalize_windows_socket_query(any_failed, list)
+}
+
+fn finalize_windows_socket_query(
+    any_failed: bool,
+    mut list: Vec<ProcessNetInfo>,
+) -> (ProcessQueryStatus, Vec<ProcessNetInfo>) {
     if any_failed {
         return (ProcessQueryStatus::SsFailed, Vec::new());
     }
@@ -1393,6 +1417,7 @@ mod tests {
         );
         col.apply_wifi_results(WifiProbeResult {
             requested_at: t1,
+            epochs: BTreeMap::new(),
             by_guid,
         });
         let tun_after = col.interfaces.get("Tailscale").unwrap();
@@ -1407,6 +1432,7 @@ mod tests {
         let t2 = t1 + std::time::Duration::from_secs(1);
         col.apply_wifi_results(WifiProbeResult {
             requested_at: t2,
+            epochs: BTreeMap::new(),
             by_guid: BTreeMap::new(),
         });
         let wifi_after = col.interfaces.get("Wi-Fi").unwrap();
@@ -1446,6 +1472,7 @@ mod tests {
         );
         col.apply_wifi_results(WifiProbeResult {
             requested_at: t3,
+            epochs: BTreeMap::new(),
             by_guid: late_map,
         });
         let wifi_late = col.interfaces.get("Wi-Fi").unwrap();
@@ -1457,5 +1484,50 @@ mod tests {
             400_000_000.0
         );
         assert!(wifi_late.history.back().unwrap().speed_known);
+
+        // Reconexión rápida (UP -> DOWN -> UP): cambia la época, así que una respuesta vieja
+        // con época 0 no debe restaurar SSID/PHY en el enlace reconectado (época 2).
+        let t4 = t3 + std::time::Duration::from_secs(1);
+        col.interfaces.get_mut("Wi-Fi").unwrap().is_up = true;
+        col.wifi_link_epochs.insert("Wi-Fi".to_string(), 2);
+        let mut stale_epoch_map = BTreeMap::new();
+        stale_epoch_map.insert(
+            gb,
+            WinWifiInfo {
+                ssid: "RedVieja".to_string(),
+                signal_dbm: Some(-60),
+                tx_phy_mbps: 200.0,
+                rx_phy_mbps: 200.0,
+                connected: true,
+            },
+        );
+        let mut old_epochs = BTreeMap::new();
+        old_epochs.insert("Wi-Fi".to_string(), 0);
+        col.apply_wifi_results(WifiProbeResult {
+            requested_at: t4,
+            epochs: old_epochs,
+            by_guid: stale_epoch_map,
+        });
+        let wifi_reconn = col.interfaces.get("Wi-Fi").unwrap();
+        assert!(!wifi_reconn.speed_known);
+        assert!(wifi_reconn.ssid.is_empty());
+
+        // B15: fallo parcial en consultas de sockets devuelve SsFailed en vez de Ready parcial
+        let sample_proc = ProcessNetInfo {
+            proto: "udp6".to_string(),
+            pid: Some(42),
+            comm: "app.exe".to_string(),
+            local: "[::]:5353".to_string(),
+            peer: "*:*".to_string(),
+            state: "UNCONN".to_string(),
+            ifaces: vec!["Wi-Fi".to_string()],
+            queue_bytes: 0,
+        };
+        let (st_fail, list_fail) = finalize_windows_socket_query(true, vec![sample_proc.clone()]);
+        assert_eq!(st_fail, ProcessQueryStatus::SsFailed);
+        assert!(list_fail.is_empty());
+        let (st_ok, list_ok) = finalize_windows_socket_query(false, vec![sample_proc]);
+        assert_eq!(st_ok, ProcessQueryStatus::Ready);
+        assert_eq!(list_ok.len(), 1);
     }
 }

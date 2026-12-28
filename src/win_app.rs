@@ -1373,4 +1373,100 @@ mod tests {
         let (w, h) = client_to_window_size(880, 464, WS_OVERLAPPEDWINDOW, WS_EX_APPWINDOW);
         assert!(w >= 880 && h >= 464);
     }
+
+    #[test]
+    fn test_win_app_keyboard_popup_menu_and_screenshot_exit() {
+        let mut collector = NetworkCollector::new();
+        collector.interfaces.clear();
+        for name in ["eth0", "eth1", "eth2"] {
+            let mut iface = InterfaceData::new(name.to_string(), 0, 0, 0, 0);
+            iface.is_up = true;
+            iface.speed_known = true;
+            collector.interfaces.insert(name.to_string(), iface);
+        }
+
+        let mut st = WinAppState {
+            hwnd: ptr::null_mut(),
+            collector,
+            renderer: MrtgRenderer::new(880, 464),
+            screenshot_worker: ScreenshotWorker::new(),
+            filter_mode: FilterMode::AllActive,
+            scale_mode: ScaleMode::UnscaledPhy100,
+            scale_type: ScaleType::Linear,
+            theme_mode: ThemeMode::DarkMrtg,
+            graph_style: GraphStyle::ClassicMrtg,
+            show_half_duplex_total: true,
+            show_inactive: false,
+            is_mini_desklet: false,
+            is_minimal_mode: false,
+            scroll_offset: 0,
+            popup: ScalePopupState::new(),
+            context_menu: ContextMenuState::default(),
+            freeze_state: FreezeState::default(),
+            frozen_snapshot: None,
+            frozen_processes: None,
+            refresh_frozen_procs_once: false,
+            toast: None,
+            pending_screenshot: false,
+            cur_w: 880,
+            cur_h: 464,
+            max_win_h: 1000,
+            saved_normal_size: (880, 464),
+            last_vis_count: 3,
+            last_show_procs: false,
+            needs_redraw: false,
+            last_tick: BootInstant::now(),
+            tracking_mouse: false,
+            last_click_time: None,
+            last_click_pos: (0.0, 0.0),
+            last_click_card: None,
+            pending_win_actions: Vec::new(),
+        };
+
+        // B01 + B11: escribir "300.125" (y hasta 12 caracteres) en el selector no debe aislar interfaz #3
+        st.popup.is_open = true;
+        for (vk, ch) in [
+            (0x33u16, '3'),
+            (0x30, '0'),
+            (0x30, '0'),
+            (0xBE, '.'),
+            (0x31, '1'),
+            (0x32, '2'),
+            (0x35, '5'),
+        ] {
+            st.on_keydown(vk, 0);
+            st.on_char(ch);
+        }
+        assert!(
+            matches!(st.filter_mode, FilterMode::AllActive),
+            "Escribir dígitos en el selector no debe cambiar filter_mode"
+        );
+        assert_eq!(st.popup.custom_input, "300.125");
+        st.on_keydown(VK_RETURN, 0);
+        assert!(!st.popup.is_open);
+        assert_eq!(st.scale_mode, ScaleMode::FixedMbps(300.125));
+
+        // B11: admite 12 caracteres exactos ("10000000.000")
+        st.popup.is_open = true;
+        for ch in "10000000.0009".chars() {
+            st.on_char(ch);
+        }
+        assert_eq!(st.popup.custom_input, "10000000.000");
+        st.on_keydown(VK_ESCAPE, 0);
+        assert!(!st.popup.is_open);
+
+        // B05: Esc/Q con menú contextual abierto cierra el menú sin cerrar la app
+        st.context_menu.is_open = true;
+        st.on_keydown(VK_ESCAPE, 0);
+        assert!(!st.context_menu.is_open);
+
+        // B14: S seguido de Q vacía pending_screenshot antes de salir
+        st.on_keydown(0x53, 0); // S
+        assert!(st.pending_screenshot);
+        st.on_keydown(0x51, 0); // Q
+        assert!(
+            !st.pending_screenshot,
+            "Q debe renderizar y encolar la captura pendiente antes de salir"
+        );
+    }
 }
