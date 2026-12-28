@@ -1497,17 +1497,17 @@ mod tests {
         );
         assert!(wifi_late.history.back().unwrap().speed_known);
 
-        // Reconexión rápida (UP -> DOWN -> UP) y recreación con el mismo nombre (nuevo instance_id):
+        // 1) Recreación con el mismo nombre (nuevo instance_id=42, época reiniciada a 0):
         // una respuesta vieja con (instance_id=0, epoch=0) no debe restaurar SSID/PHY.
         let t4 = t3 + std::time::Duration::from_secs(1);
         {
             let w = col.interfaces.get_mut("Wi-Fi").unwrap();
             w.is_up = true;
-            w.instance_id = 42; // interfaz recreada con el mismo nombre y época reiniciada a 0
+            w.instance_id = 42;
         }
         col.wifi_link_epochs.insert("Wi-Fi".to_string(), 0);
-        let mut stale_epoch_map = BTreeMap::new();
-        stale_epoch_map.insert(
+        let mut stale_recreate_map = BTreeMap::new();
+        stale_recreate_map.insert(
             gb,
             WinWifiInfo {
                 ssid: "RedVieja".to_string(),
@@ -1517,11 +1517,37 @@ mod tests {
                 connected: true,
             },
         );
-        let mut old_epochs = BTreeMap::new();
-        old_epochs.insert("Wi-Fi".to_string(), (0, 0));
+        let mut old_instance_epochs = BTreeMap::new();
+        old_instance_epochs.insert("Wi-Fi".to_string(), (0, 0));
         col.apply_wifi_results(WifiProbeResult {
             requested_at: t4,
-            epochs: old_epochs,
+            epochs: old_instance_epochs,
+            by_guid: stale_recreate_map,
+        });
+        let wifi_recreated = col.interfaces.get("Wi-Fi").unwrap();
+        assert!(!wifi_recreated.speed_known);
+        assert!(wifi_recreated.ssid.is_empty());
+
+        // 2) Reconexión rápida sobre la misma instancia (mismo instance_id=42, cambia solo link_epoch 0 -> 2):
+        // una respuesta vieja con (42, 0) no debe restaurar SSID/PHY.
+        let t5 = t4 + std::time::Duration::from_secs(1);
+        col.wifi_link_epochs.insert("Wi-Fi".to_string(), 2);
+        let mut stale_epoch_map = BTreeMap::new();
+        stale_epoch_map.insert(
+            gb,
+            WinWifiInfo {
+                ssid: "RedAnterior".to_string(),
+                signal_dbm: Some(-58),
+                tx_phy_mbps: 250.0,
+                rx_phy_mbps: 250.0,
+                connected: true,
+            },
+        );
+        let mut old_link_epochs = BTreeMap::new();
+        old_link_epochs.insert("Wi-Fi".to_string(), (42, 0));
+        col.apply_wifi_results(WifiProbeResult {
+            requested_at: t5,
+            epochs: old_link_epochs,
             by_guid: stale_epoch_map,
         });
         let wifi_reconn = col.interfaces.get("Wi-Fi").unwrap();
