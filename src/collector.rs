@@ -1,11 +1,24 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+#[cfg(not(windows))]
+use std::collections::BTreeSet;
+use std::collections::{BTreeMap, VecDeque};
+#[cfg(not(windows))]
 use std::fs;
+#[cfg(not(windows))]
 use std::io::{ErrorKind, Read};
+#[cfg(not(windows))]
 use std::path::Path;
+#[cfg(not(windows))]
 use std::process::{Command, Stdio};
+#[cfg(not(windows))]
 use std::sync::mpsc::{self, Receiver, Sender};
+#[cfg(not(windows))]
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(windows))]
+use std::time::Instant;
+
+#[cfg(windows)]
+pub use crate::collector_win::NetworkCollector;
 
 pub const HISTORY_LEN: usize = 301;
 pub const HISTORY_WINDOW_SECS: f64 = (HISTORY_LEN - 1) as f64;
@@ -30,10 +43,18 @@ impl BootInstant {
                 }
             }
         }
-        use std::sync::OnceLock;
-        static EPOCH: OnceLock<Instant> = OnceLock::new();
-        let epoch = *EPOCH.get_or_init(Instant::now);
-        Self(epoch.elapsed())
+        #[cfg(windows)]
+        {
+            let ms = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+            Self(Duration::from_millis(ms))
+        }
+        #[cfg(not(windows))]
+        {
+            use std::sync::OnceLock;
+            static EPOCH: OnceLock<Instant> = OnceLock::new();
+            let epoch = *EPOCH.get_or_init(Instant::now);
+            Self(epoch.elapsed())
+        }
     }
 
     pub fn duration_since(&self, earlier: Self) -> Duration {
@@ -65,6 +86,7 @@ impl std::ops::Sub<Duration> for BootInstant {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessQueryStatus {
     Loading,
@@ -107,6 +129,7 @@ pub struct ProcessNetInfo {
     pub queue_bytes: u64,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DuplexMode {
     HalfDuplexWifi,
@@ -269,6 +292,7 @@ pub struct TrafficSample {
     pub speed_known: bool,
     pub uses_wifi_rules: bool,
     pub uses_shared_medium: bool,
+    #[allow(dead_code)]
     pub speed_origin: SampleSpeedOrigin,
     pub dt_secs: f64,
     pub timestamp: Option<BootInstant>,
@@ -331,36 +355,42 @@ impl InterfaceData {
                 timestamp: None,
             });
         }
-        let has_wireless = Path::new(&format!("/sys/class/net/{}/wireless", name)).exists();
-        let has_phy80211 = Path::new(&format!("/sys/class/net/{}/phy80211", name)).exists();
-        let has_hw_device = Path::new(&format!("/sys/class/net/{}/device", name)).exists();
-        let is_wifi = classify_is_wifi(&name, has_wireless, has_phy80211, has_hw_device);
-        let is_tun = is_tun_device(&name);
-        let duplex = if is_wifi {
-            DuplexMode::HalfDuplexWifi
-        } else if is_tun
-            || !has_hw_device
-            || name.starts_with("tailscale")
-            || name.starts_with("tun")
-            || name.starts_with("wg")
-        {
-            DuplexMode::Virtual
-        } else {
-            let dup_str =
-                fs::read_to_string(format!("/sys/class/net/{}/duplex", name)).unwrap_or_default();
-            match dup_str.trim() {
-                "half" => DuplexMode::HalfDuplexWired,
-                "full" => DuplexMode::FullDuplex,
-                _ => DuplexMode::Unknown,
-            }
+        #[cfg(not(windows))]
+        let (is_wifi, duplex, is_up, ifindex) = {
+            let has_wireless = Path::new(&format!("/sys/class/net/{}/wireless", name)).exists();
+            let has_phy80211 = Path::new(&format!("/sys/class/net/{}/phy80211", name)).exists();
+            let has_hw_device = Path::new(&format!("/sys/class/net/{}/device", name)).exists();
+            let is_wifi = classify_is_wifi(&name, has_wireless, has_phy80211, has_hw_device);
+            let is_tun = is_tun_device(&name);
+            let duplex = if is_wifi {
+                DuplexMode::HalfDuplexWifi
+            } else if is_tun
+                || !has_hw_device
+                || name.starts_with("tailscale")
+                || name.starts_with("tun")
+                || name.starts_with("wg")
+            {
+                DuplexMode::Virtual
+            } else {
+                let dup_str = fs::read_to_string(format!("/sys/class/net/{}/duplex", name))
+                    .unwrap_or_default();
+                match dup_str.trim() {
+                    "half" => DuplexMode::HalfDuplexWired,
+                    "full" => DuplexMode::FullDuplex,
+                    _ => DuplexMode::Unknown,
+                }
+            };
+
+            let oper = fs::read_to_string(format!("/sys/class/net/{}/operstate", name))
+                .unwrap_or_default();
+            let oper_trim = oper.trim();
+            let is_up = oper_trim == "up" || oper_trim == "unknown";
+
+            let ifindex = read_iface_ifindex(&name);
+            (is_wifi, duplex, is_up, ifindex)
         };
-
-        let oper =
-            fs::read_to_string(format!("/sys/class/net/{}/operstate", name)).unwrap_or_default();
-        let oper_trim = oper.trim();
-        let is_up = oper_trim == "up" || oper_trim == "unknown";
-
-        let ifindex = read_iface_ifindex(&name);
+        #[cfg(windows)]
+        let (is_wifi, duplex, is_up, ifindex) = (false, DuplexMode::Unknown, false, None);
 
         Self {
             name,
@@ -607,8 +637,10 @@ fn effective_dt_in_window(ref_ts: BootInstant, sample: &TrafficSample) -> Option
     Some(sample.dt_secs.min(remaining))
 }
 
+#[cfg(not(windows))]
 const PROBE_CMD_TIMEOUT: Duration = Duration::from_secs(2);
 
+#[cfg(not(windows))]
 struct WifiProbeResult {
     iface: String,
     instance_id: u64,
@@ -616,6 +648,7 @@ struct WifiProbeResult {
     output: Option<String>,
 }
 
+#[cfg(not(windows))]
 struct ProcProbeResult {
     generation: u64,
     ip_map_ok: bool,
@@ -623,6 +656,7 @@ struct ProcProbeResult {
     processes: Vec<ProcessNetInfo>,
 }
 
+#[cfg(not(windows))]
 pub struct NetworkCollector {
     pub interfaces: BTreeMap<String, InterfaceData>,
     pub top_processes: Vec<ProcessNetInfo>,
@@ -642,6 +676,7 @@ pub struct NetworkCollector {
     proc_pending_rescan: bool,
 }
 
+#[cfg(not(windows))]
 impl NetworkCollector {
     pub fn new() -> Self {
         let (wifi_res_tx, wifi_res_rx) = mpsc::channel::<WifiProbeResult>();
@@ -1533,6 +1568,7 @@ impl NetworkCollector {
 /// las interfaces con ruta por defecto (`0.0.0.0/0` y `::/0`) activas (`RTF_UP`), priorizando
 /// IPv4 por menor métrica seguido de IPv6 por menor métrica (para que una ruta IPv4 en un túnel
 /// virtual no impida resolver una ruta IPv6 física válida).
+#[cfg(not(windows))]
 fn default_route_physical_ifaces() -> Vec<String> {
     let mut v4_routes: Vec<(u32, String)> = Vec::new();
     if let Ok(text) = fs::read_to_string("/proc/net/route") {
@@ -1578,6 +1614,7 @@ fn default_route_physical_ifaces() -> Vec<String> {
 /// Resuelve las interfaces inferiores (padres) vía `<sysfs_root>/<iface>/lower_*`
 /// (soportando múltiples miembros en bridges y bonds) o, como respaldo, por `rsplit_once('.')`
 /// solo si no es TUN/TAP y el padre existe en `known_ifaces` o `sysfs_root`.
+#[cfg(not(windows))]
 pub(crate) fn resolve_parent_ifaces_in_sysfs(
     sysfs_root: &Path,
     name: &str,
@@ -1628,6 +1665,7 @@ pub(crate) fn resolve_parent_ifaces_in_sysfs(
 }
 
 #[cfg(test)]
+#[cfg(not(windows))]
 pub(crate) fn resolve_parent_ifaces(
     name: &str,
     known_ifaces: Option<&BTreeSet<String>>,
@@ -1637,6 +1675,7 @@ pub(crate) fn resolve_parent_ifaces(
 
 /// Construye el mapa de padres expandiendo recursivamente desde `seeds` (interfaces visibles + rutas por defecto),
 /// permitiendo atravesar interfaces excluidas de la UI (como `br-*` o `docker*`) hasta profundidad 8.
+#[cfg(not(windows))]
 pub(crate) fn build_parent_map_in_sysfs(
     sysfs_root: &Path,
     seeds: &[String],
@@ -1674,6 +1713,7 @@ pub(crate) fn build_parent_map_in_sysfs(
 /// Recorre la jerarquía de interfaces inferiores (`parent_map`, por niveles hasta profundidad 8)
 /// y devuelve `(mejor_velocidad_conocida, duplex_fisico)` eligiendo el miembro activo más rápido
 /// cuando un bridge o bond tiene múltiples `lower_*` y resolviendo el dúplex desde la misma rama ganadora.
+#[cfg(not(windows))]
 pub(crate) fn resolve_ancestors_from_parents(
     start: &str,
     include_start: bool,
@@ -1822,6 +1862,7 @@ pub(crate) fn resolve_ancestors_from_parents(
 
 /// Resuelve el nombre del ancestro físico real (presente en `duplex_by_name`) recorriendo todas las ramas
 /// de `parent_map` hasta profundidad 8 (ej. `wlan.10.20 -> wlan.10 -> wlan`, o `br0 -> wlan`).
+#[cfg(not(windows))]
 pub(crate) fn find_physical_ancestor_name(
     root: &str,
     include_root: bool,
@@ -1890,6 +1931,7 @@ pub(crate) fn find_physical_ancestor_name(
 /// y, si no existe ninguna ruta física utilizable, cae a `fastest_phy`.
 /// Si la ruta por defecto apunta a una interfaz física activa sin velocidad conocida, deja la velocidad
 /// como `None` (fallback desconocido) y hereda únicamente su dúplex, sin caer a otra placa más rápida.
+#[cfg(not(windows))]
 pub(crate) fn resolve_primary_phy_for_tunnels(
     default_routes: &[String],
     parent_map: &BTreeMap<String, Vec<String>>,
@@ -1929,8 +1971,10 @@ pub(crate) fn resolve_primary_phy_for_tunnels(
 /// Parsea el contenido en bytes de `/proc/net/dev` línea a línea, descartando de forma aislada
 /// cualquier línea con nombre de interfaz no UTF-8 válido sin invalidar el resto de las interfaces.
 /// Para interfaces presentes con contadores malformados devuelve `None` para conservar su historial.
+#[cfg(not(windows))]
 pub(crate) type ProcNetDevCounters = (u64, u64, u64, u64);
 
+#[cfg(not(windows))]
 pub(crate) fn parse_proc_net_dev_bytes(
     raw: &[u8],
 ) -> Option<Vec<(String, Option<ProcNetDevCounters>)>> {
@@ -1978,6 +2022,7 @@ pub(crate) fn parse_proc_net_dev_bytes(
     Some(out)
 }
 
+#[cfg(not(windows))]
 fn parse_ss_users_field(proc_str: &str) -> (String, Option<u32>) {
     let mut comm = "desconocido".to_string();
     let mut search_slice = proc_str;
@@ -2000,18 +2045,21 @@ fn parse_ss_users_field(proc_str: &str) -> (String, Option<u32>) {
     (comm, pid)
 }
 
+#[cfg(not(windows))]
 fn read_iface_ifindex(name: &str) -> Option<u32> {
     fs::read_to_string(format!("/sys/class/net/{}/ifindex", name))
         .ok()
         .and_then(|s| s.trim().parse::<u32>().ok())
 }
 
+#[cfg(not(windows))]
 fn is_tun_device(name: &str) -> bool {
     Path::new(&format!("/sys/class/net/{}/tun_flags", name)).exists()
 }
 
 /// Detecta si una interfaz en `sysfs_root` corresponde a un dispositivo con velocidad sintética
 /// de 10 Gbps (TUN/TAP con `tun_flags` o `veth`, incluyendo `veth` con nombre personalizado).
+#[cfg(not(windows))]
 fn is_synthetic_speed_device_in_sysfs(sysfs_root: &Path, name: &str) -> bool {
     let iface_dir = sysfs_root.join(name);
     if iface_dir.join("tun_flags").exists() || name.starts_with("veth") {
@@ -2060,6 +2108,7 @@ fn is_synthetic_speed_device_in_sysfs(sysfs_root: &Path, name: &str) -> bool {
 /// Comprueba recursivamente (hasta profundidad 8) si `name` o alguno de sus puertos/ancestros inferiores
 /// (`lower_*` o `brif/*`, ej. `br0.10 -> br0 -> vnet0` o `lxdbr0 -> veth*`) es un dispositivo TUN/TAP o `veth`,
 /// cuya velocidad sintética de 10 Gbps contaminaría `/sys/class/net/<iface>/speed`.
+#[cfg(not(windows))]
 pub(crate) fn has_synthetic_speed_in_hierarchy(sysfs_root: &Path, name: &str) -> bool {
     let mut visited: BTreeSet<String> = BTreeSet::new();
     let mut frontier: Vec<String> = vec![name.to_string()];
@@ -2102,6 +2151,7 @@ pub(crate) fn has_synthetic_speed_in_hierarchy(sysfs_root: &Path, name: &str) ->
 }
 
 /// Decodifica secuencias escapadas `\xHH` y `\\` que imprime `iw` para SSIDs con UTF-8 (ñ, tildes, emojis)
+#[cfg(not(windows))]
 fn decode_iw_ssid(raw: &str) -> String {
     let src = raw.as_bytes();
     let mut out = Vec::with_capacity(src.len());
@@ -2128,7 +2178,7 @@ fn decode_iw_ssid(raw: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn visible_top_processes<'a>(
+pub(crate) fn visible_top_processes<'a>(
     procs: &'a [ProcessNetInfo],
     filter_iface: Option<&str>,
 ) -> Vec<&'a ProcessNetInfo> {
@@ -2166,12 +2216,14 @@ pub fn ordered_interfaces_from(
     list
 }
 
+#[cfg(not(windows))]
 enum CmdRunOutcome {
     Success(String),
     NotFound,
     Failed,
 }
 
+#[cfg(not(windows))]
 fn run_command_with_timeout(bin: &str, args: &[&str], timeout: Duration) -> CmdRunOutcome {
     let mut child = match Command::new(bin)
         .args(args)
@@ -2229,6 +2281,7 @@ fn run_command_with_timeout(bin: &str, args: &[&str], timeout: Duration) -> CmdR
     }
 }
 
+#[cfg(not(windows))]
 fn query_ip_map() -> (bool, BTreeMap<String, Vec<String>>) {
     let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
     match run_command_with_timeout("ip", &["-o", "addr", "show"], PROBE_CMD_TIMEOUT) {
@@ -2253,6 +2306,7 @@ fn query_ip_map() -> (bool, BTreeMap<String, Vec<String>>) {
     }
 }
 
+#[cfg(not(windows))]
 fn query_ss_processes(
     ip_to_ifaces: &BTreeMap<String, Vec<String>>,
 ) -> (ProcessQueryStatus, Vec<ProcessNetInfo>) {
@@ -2316,7 +2370,7 @@ fn query_ss_processes(
     (ProcessQueryStatus::Ready, list)
 }
 
-fn is_loopback_socket(local: &str, ifaces: &[String]) -> bool {
+pub(crate) fn is_loopback_socket(local: &str, ifaces: &[String]) -> bool {
     if !ifaces.is_empty() && ifaces.iter().all(|i| i == "lo") {
         return true;
     }
@@ -2330,6 +2384,7 @@ fn is_loopback_socket(local: &str, ifaces: &[String]) -> bool {
     ip_norm == "::1" || ip_norm.starts_with("127.")
 }
 
+#[cfg(not(windows))]
 fn run_iw_link(iface_name: &str) -> Option<String> {
     for bin in ["iw", "/usr/sbin/iw", "/sbin/iw"] {
         match run_command_with_timeout(bin, &["dev", iface_name, "link"], PROBE_CMD_TIMEOUT) {
@@ -2341,7 +2396,10 @@ fn run_iw_link(iface_name: &str) -> Option<String> {
     None
 }
 
-fn resolve_local_ifaces(local: &str, ip_to_ifaces: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+pub(crate) fn resolve_local_ifaces(
+    local: &str,
+    ip_to_ifaces: &BTreeMap<String, Vec<String>>,
+) -> Vec<String> {
     // Quitar el puerto final (ej. "192.168.1.10:54321" o "[fe80::1%wlp3s0]:1234")
     let host = local.rsplit_once(':').map(|(h, _)| h).unwrap_or(local);
     let host = host.trim_start_matches('[').trim_end_matches(']');
@@ -2373,6 +2431,7 @@ pub fn format_bps(bps: f64) -> String {
 /// Clasifica si una interfaz corresponde a radio Wi-Fi física.
 /// Las VLAN/subinterfaces (ej. `wlp3s0.10`) carecen de `/wireless`, `/phy80211` y `/device`,
 /// por lo que no se tratan como Wi-Fi y heredan la velocidad como interfaces virtuales.
+#[cfg(not(windows))]
 pub(crate) fn classify_is_wifi(
     name: &str,
     has_wireless: bool,
@@ -2391,6 +2450,7 @@ pub(crate) fn classify_is_wifi(
 ///   por lo que debe permanecer activa sin parpadear ni ocultarse.
 /// - En estado `dormant`, la interfaz aún no pasa tráfico L3 y se mantiene `false` de forma
 ///   consistente entre `sysfs` e `iw` para evitar parpadeos cada 3 s.
+#[cfg(not(windows))]
 pub(crate) fn resolve_wifi_is_up(operstate: &str, iw_output: Option<&str>) -> bool {
     let oper_trim = operstate.trim();
     if oper_trim == "dormant" {
@@ -2441,7 +2501,7 @@ pub(crate) fn update_peak_hold(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
 

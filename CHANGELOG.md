@@ -7,6 +7,9 @@ Registro cronológico completo de todas las funcionalidades, migraciones, audito
 ## [Sin publicar]
 
 ### Agregado
+- **Soporte nativo para Windows (Win32 + IP Helper API + WLAN API):**
+  - Nuevo colector nativo ([src/collector_win.rs](src/collector_win.rs)) con `GetIfTable2` (contadores de 64 bits y velocidad física), `WlanQueryInterface` en hilo separado (SSID, dBm y PHY Wi-Fi), `GetIpForwardTable2` (herencia de ruta por defecto para túneles) y `GetExtendedTcpTable`/`GetExtendedUdpTable` + `GetAdaptersAddresses` para el cajón de procesos.
+  - Nueva ventana nativa Win32 ([src/win_app.rs](src/win_app.rs)) usando `StretchDIBits` directo sobre el framebuffer BGRA de `tiny-skia`, icono nativo, fuentes monoespaciadas de Windows (`Consolas`/`Lucida Console`/`Courier New`), Mini-Desklet *Always-on-Top* arrastrable, capturas PNG en `%USERPROFILE%\Pictures`, atajos de teclado/mouse y job de compilación/tests en CI (`windows-latest`).
 - **Capturas de ventana en `.png` (`S` / `F12`) y menú contextual con clic derecho:**
   - Habilitado el codificador PNG nativo de `tiny-skia` (`png-format`) para guardar capturas directamente desde el framebuffer sin subprocesos externos ni dependencias del sistema.
   - Atajos **`S`** y **`F12`** (activos en modo normal, Mini-Desklet y pausa) y **clic derecho** en cualquier punto de la ventana fuera del eje Y para abrir un menú contextual con **Guardar captura (.png) [S]** y accesos rápidos (`Pausar/Reanudar`, `Estilo`, `Escala`, `Tema`, `Mini-Desklet` y `Cajón de procesos`).

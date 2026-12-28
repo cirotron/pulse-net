@@ -1,5 +1,6 @@
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
 use std::fs;
+#[cfg(not(windows))]
 use std::process::Command;
 use tiny_skia::{
     Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Rect, Stroke, StrokeDash,
@@ -289,40 +290,62 @@ impl PulseNetRenderer {
     }
 
     fn load_embedded_or_system_font() -> Option<FontVec> {
-        let candidate_paths = [
-            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-            "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono-Bold.ttf",
-            "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
-            "/usr/share/fonts/liberation-mono-fonts/LiberationMono-Bold.ttf",
-            "/usr/share/fonts/liberation-mono-fonts/LiberationMono-Regular.ttf",
-            "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf",
-            "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
-            "/usr/share/fonts/dejavu/DejaVuSansMono-Bold.ttf",
-            "/usr/share/fonts/dejavu/DejaVuSansMono.ttf",
-        ];
-
-        for path in candidate_paths {
-            if let Ok(bytes) = fs::read(path) {
-                if let Ok(font) = FontVec::try_from_vec(bytes) {
-                    return Some(font);
+        #[cfg(windows)]
+        {
+            let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_string());
+            let win_candidates = [
+                format!("{}\\Fonts\\consolab.ttf", windir),
+                format!("{}\\Fonts\\consola.ttf", windir),
+                format!("{}\\Fonts\\lucon.ttf", windir),
+                format!("{}\\Fonts\\courbd.ttf", windir),
+                format!("{}\\Fonts\\cour.ttf", windir),
+            ];
+            for path in &win_candidates {
+                if let Ok(bytes) = fs::read(path) {
+                    if let Ok(font) = FontVec::try_from_vec(bytes) {
+                        return Some(font);
+                    }
                 }
             }
         }
 
-        // Fallback dinámico vía fontconfig (Fedora, NixOS, openSUSE, Alpine, etc.)
-        if let Ok(output) = Command::new("fc-match")
-            .args(["-f", "%{file}", "monospace"])
-            .output()
+        #[cfg(not(windows))]
         {
-            if output.status.success() {
-                let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                if !path.is_empty() {
-                    if let Ok(bytes) = fs::read(&path) {
-                        if let Ok(font) = FontVec::try_from_vec(bytes) {
-                            return Some(font);
+            let candidate_paths = [
+                "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+                "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono-Bold.ttf",
+                "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+                "/usr/share/fonts/liberation-mono-fonts/LiberationMono-Bold.ttf",
+                "/usr/share/fonts/liberation-mono-fonts/LiberationMono-Regular.ttf",
+                "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf",
+                "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+                "/usr/share/fonts/dejavu/DejaVuSansMono-Bold.ttf",
+                "/usr/share/fonts/dejavu/DejaVuSansMono.ttf",
+            ];
+
+            for path in candidate_paths {
+                if let Ok(bytes) = fs::read(path) {
+                    if let Ok(font) = FontVec::try_from_vec(bytes) {
+                        return Some(font);
+                    }
+                }
+            }
+
+            // Fallback dinámico vía fontconfig (Fedora, NixOS, openSUSE, Alpine, etc.)
+            if let Ok(output) = Command::new("fc-match")
+                .args(["-f", "%{file}", "monospace"])
+                .output()
+            {
+                if output.status.success() {
+                    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                    if !path.is_empty() {
+                        if let Ok(bytes) = fs::read(&path) {
+                            if let Ok(font) = FontVec::try_from_vec(bytes) {
+                                return Some(font);
+                            }
                         }
                     }
                 }
