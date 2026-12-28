@@ -788,15 +788,19 @@ impl NetworkCollector {
         let mut removed_any = false;
         let mut proc_read_ok = false;
 
-        // Leer /proc/net/dev como bytes y parsear línea a línea (aisla nombres de interfaz no UTF-8)
+        // Leer /proc/net/dev como bytes y parsear línea a línea (aisla nombres de interfaz no UTF-8
+        // y rechaza lecturas vacías o truncadas sin las dos cabeceras esperadas)
         if let Ok(raw_bytes) = fs::read("/proc/net/dev") {
-            proc_read_ok = true;
-            self.last_sample_time = now;
-            let (ins, rem) = self.ingest_proc_net_dev_bytes(&raw_bytes, now, dt);
-            inserted_new = ins;
-            removed_any = rem;
-        } else {
-            // Fallo leyendo /proc/net/dev: marcar lectura inválida, apagar LEDs/alertas y decaer Peak Hold
+            if let Some((ins, rem)) = self.ingest_proc_net_dev_bytes(&raw_bytes, now, dt) {
+                proc_read_ok = true;
+                self.last_sample_time = now;
+                inserted_new = ins;
+                removed_any = rem;
+            }
+        }
+        if !proc_read_ok {
+            // Fallo leyendo /proc/net/dev o contenido incompleto: conservar interfaces/historial,
+            // marcar lectura inválida, apagar LEDs/alertas y decaer Peak Hold
             for iface in self.interfaces.values_mut() {
                 let peak_dt = iface
                     .window_now
@@ -851,10 +855,11 @@ impl NetworkCollector {
         raw_bytes: &[u8],
         now: BootInstant,
         fallback_dt: f64,
-    ) -> (bool, bool) {
+    ) -> Option<(bool, bool)> {
+        let entries = parse_proc_net_dev_bytes(raw_bytes)?;
         let mut inserted_new = false;
         let mut seen = BTreeSet::new();
-        for (iface_str, counters_opt) in parse_proc_net_dev_bytes(raw_bytes) {
+        for (iface_str, counters_opt) in entries {
             let iface = iface_str.as_str();
             seen.insert(iface_str.clone());
             let Some((rx_bytes, rx_packets, tx_bytes, tx_packets)) = counters_opt else {
@@ -993,7 +998,7 @@ impl NetworkCollector {
         let prev_len = self.interfaces.len();
         self.interfaces.retain(|name, _| seen.contains(name));
         let removed_any = self.interfaces.len() < prev_len;
-        (inserted_new, removed_any)
+        Some((inserted_new, removed_any))
     }
 
     fn dispatch_wifi_probe(&mut self, requested_at: BootInstant) {
@@ -1212,7 +1217,7 @@ impl NetworkCollector {
                     ),
                 };
 
-            // Siempre corregir la muestra histórica correspondiente a `requested_at`
+            // Siempre corregir la muestra histórica de la placa física si existe en `requested_at`
             if let Some(sample) = iface
                 .history
                 .iter_mut()
@@ -1221,8 +1226,10 @@ impl NetworkCollector {
             {
                 sample.negotiated_bps = new_neg_bps;
                 sample.speed_known = new_speed_known;
-                historical_wifi_updates.insert(iface.name.clone(), (new_neg_bps, new_speed_known));
             }
+            // Registrar el resultado para virtuales dependientes incluso si la placa física
+            // no registró muestra en `requested_at` (ej. contadores malformados en ese tick)
+            historical_wifi_updates.insert(iface.name.clone(), (new_neg_bps, new_speed_known));
 
             // Actualizar el estado vigente siempre que esta consulta sea la más reciente recibida
             // (evita quedar congelado en fallback 100M si `iw` demora sistemáticamente >1 s)
@@ -1924,9 +1931,17 @@ pub(crate) fn resolve_primary_phy_for_tunnels(
 /// Para interfaces presentes con contadores malformados devuelve `None` para conservar su historial.
 pub(crate) type ProcNetDevCounters = (u64, u64, u64, u64);
 
-pub(crate) fn parse_proc_net_dev_bytes(raw: &[u8]) -> Vec<(String, Option<ProcNetDevCounters>)> {
+pub(crate) fn parse_proc_net_dev_bytes(
+    raw: &[u8],
+) -> Option<Vec<(String, Option<ProcNetDevCounters>)>> {
+    let mut lines = raw.split(|&b| b == b'\n');
+    let hdr1 = std::str::from_utf8(lines.next()?).ok()?;
+    let hdr2 = std::str::from_utf8(lines.next()?).ok()?;
+    if !hdr1.contains('|') || !hdr2.contains('|') {
+        return None;
+    }
     let mut out = Vec::new();
-    for line_bytes in raw.split(|&b| b == b'\n').skip(2) {
+    for line_bytes in lines {
         let Ok(line) = std::str::from_utf8(line_bytes) else {
             continue;
         };
@@ -1960,7 +1975,7 @@ pub(crate) fn parse_proc_net_dev_bytes(raw: &[u8]) -> Vec<(String, Option<ProcNe
         };
         out.push((iface.to_string(), counters));
     }
-    out
+    Some(out)
 }
 
 fn parse_ss_users_field(proc_str: &str) -> (String, Option<u32>) {
@@ -3846,7 +3861,7 @@ mod tests {
         raw_dev.extend_from_slice(b"  bad\xff: 999 9 0 0 0 0 0 0 999 9 0 0 0 0 0 0\n");
         raw_dev.extend_from_slice(b"  eth1: notanumber 10 0 0 0 0 0 0 2000 20 0 0 0 0 0 0\n");
         raw_dev.extend_from_slice(b"wlp3s0: 3000 30 0 0 0 0 0 0 4000 40 0 0 0 0 0 0\n");
-        let parsed = parse_proc_net_dev_bytes(&raw_dev);
+        let parsed = parse_proc_net_dev_bytes(&raw_dev).expect("cabecera válida");
         assert_eq!(parsed.len(), 3);
         assert_eq!(parsed[0], ("eth0".to_string(), Some((1000, 10, 2000, 20))));
         assert_eq!(parsed[1], ("eth1".to_string(), None));
@@ -3854,6 +3869,10 @@ mod tests {
             parsed[2],
             ("wlp3s0".to_string(), Some((3000, 30, 4000, 40)))
         );
+        // B15: contenido vacío o truncado devuelve None y no borra interfaces existentes
+        assert!(parse_proc_net_dev_bytes(b"").is_none());
+        assert!(parse_proc_net_dev_bytes(b"Inter-| Receive\n").is_none());
+        assert!(parse_proc_net_dev_bytes(b"linea invalida\notra invalida\n").is_none());
 
         let mut b12_col = NetworkCollector::new();
         b12_col.interfaces.clear();
@@ -3866,9 +3885,13 @@ mod tests {
         let b12_t1 = t1 - Duration::from_secs(2);
         let b12_t2 = t1 - Duration::from_secs(1);
         let b12_t3 = t1;
-        b12_col.ingest_proc_net_dev_bytes(dev_t0.as_bytes(), b12_t0, 1.0);
+        assert!(b12_col
+            .ingest_proc_net_dev_bytes(dev_t0.as_bytes(), b12_t0, 1.0)
+            .is_some());
         let orig_id = b12_col.interfaces.get("eth_b12").unwrap().instance_id;
-        b12_col.ingest_proc_net_dev_bytes(dev_t1.as_bytes(), b12_t1, 1.0);
+        assert!(b12_col
+            .ingest_proc_net_dev_bytes(dev_t1.as_bytes(), b12_t1, 1.0)
+            .is_some());
         assert_eq!(
             b12_col
                 .interfaces
@@ -3880,8 +3903,15 @@ mod tests {
                 .rx_bps,
             1_000_000.0
         );
+        // B15: lectura vacía no debe eliminar eth_b12
+        assert!(b12_col
+            .ingest_proc_net_dev_bytes(b"", b12_t2, 1.0)
+            .is_none());
+        assert!(b12_col.interfaces.contains_key("eth_b12"));
         // Lectura inválida en t2: conserva la interfaz, instance_id, contadores e historial
-        let (_, removed_bad) = b12_col.ingest_proc_net_dev_bytes(dev_bad.as_bytes(), b12_t2, 1.0);
+        let (_, removed_bad) = b12_col
+            .ingest_proc_net_dev_bytes(dev_bad.as_bytes(), b12_t2, 1.0)
+            .expect("cabecera válida");
         assert!(
             !removed_bad,
             "Una lectura con contadores inválidos no debe eliminar la interfaz"
@@ -3891,7 +3921,9 @@ mod tests {
         assert!(!e_bad.last_sample_valid);
         assert_eq!(e_bad.last_rx_bytes, 1_125_000);
         // Al recuperarse en t3 (+2s desde t1, +250000 bytes => 1_000_000 bps), no hay pico ficticio
-        b12_col.ingest_proc_net_dev_bytes(dev_t3.as_bytes(), b12_t3, 1.0);
+        assert!(b12_col
+            .ingest_proc_net_dev_bytes(dev_t3.as_bytes(), b12_t3, 1.0)
+            .is_some());
         let e_rec = b12_col.interfaces.get("eth_b12").unwrap();
         assert_eq!(e_rec.instance_id, orig_id);
         assert!(e_rec.last_sample_valid);
@@ -3939,7 +3971,10 @@ mod tests {
         b07_col.interfaces.insert("tun_b07".to_string(), b07_tun);
         let iw_b07 =
             "Connected to aa:bb:cc\n\tSSID: Casa\n\ttx bitrate: 300.0 MBit/s\n".to_string();
-        b07_col.apply_wifi_link_results(t1, vec![("wlan_b07".to_string(), Some(1), Some(iw_b07))]);
+        b07_col.apply_wifi_link_results(
+            t1,
+            vec![("wlan_b07".to_string(), Some(1), Some(iw_b07.clone()))],
+        );
         let b07_wifi_sample = b07_col
             .interfaces
             .get("wlan_b07")
@@ -3965,7 +4000,51 @@ mod tests {
         );
         assert_eq!(b07_sample.negotiated_bps, 100_000_000.0);
 
-        // 12. B10: parse_ss_users_field no confunde "pid=..." dentro del nombre del proceso
+        // 12. B14: túnel con ancestro Wi-Fi identificado corrige su muestra histórica aunque la placa física no tenga muestra en t1
+        let mut b14_col = NetworkCollector::new();
+        b14_col.interfaces.clear();
+        let mut b14_wifi = InterfaceData::new("wlan_b14".to_string(), 0, 0, 0, 0);
+        b14_wifi.is_up = true;
+        b14_wifi.is_wifi = true;
+        b14_wifi.duplex = DuplexMode::HalfDuplexWifi;
+        b14_wifi.speed_known = false;
+        b14_wifi.instance_id = 1;
+        b14_wifi.last_sample_valid = false; // Sin muestra física en t1 (ej. contadores malformados)
+        b14_col.interfaces.insert("wlan_b14".to_string(), b14_wifi);
+        let mut b14_tun = InterfaceData::new("tun_b14".to_string(), 0, 0, 0, 0);
+        b14_tun.is_up = true;
+        b14_tun.duplex = DuplexMode::Virtual;
+        b14_tun.has_own_speed = false;
+        b14_tun.speed_known = false;
+        b14_tun.inherited_duplex = Some(DuplexMode::HalfDuplexWifi);
+        b14_tun.inherited_speed_source = Some("wlan_b14".to_string());
+        b14_tun.last_sample_valid = true;
+        b14_tun.history.push_back(TrafficSample {
+            rx_bps: 220_000_000.0,
+            tx_bps: 0.0,
+            negotiated_bps: 100_000_000.0,
+            speed_known: false,
+            uses_wifi_rules: true,
+            uses_shared_medium: true,
+            speed_origin: SampleSpeedOrigin::PendingInherited(Some("wlan_b14".to_string())),
+            dt_secs: 1.0,
+            timestamp: Some(t1),
+        });
+        b14_col.interfaces.insert("tun_b14".to_string(), b14_tun);
+        b14_col.apply_wifi_link_results(t1, vec![("wlan_b14".to_string(), Some(1), Some(iw_b07))]);
+        let b14_tun_after = b14_col.interfaces.get("tun_b14").unwrap();
+        let b14_sample = b14_tun_after.history.back().unwrap();
+        assert!(
+            b14_sample.speed_known,
+            "La muestra válida del túnel en t1 debe actualizarse aunque wlan_b14 no tuviera muestra en t1"
+        );
+        assert_eq!(b14_sample.negotiated_bps, 300_000_000.0);
+        assert!(
+            b14_tun_after.is_saturated,
+            "220M sobre 300M Wi-Fi (>=65%) debe activar saturación en tun_b14"
+        );
+
+        // 13. B10: parse_ss_users_field no confunde "pid=..." dentro del nombre del proceso
         let (c1, p1) = parse_ss_users_field(r#"users:(("pid=123",pid=4567,fd=8))"#);
         assert_eq!(c1, "pid=123");
         assert_eq!(p1, Some(4567));
