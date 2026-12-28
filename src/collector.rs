@@ -1978,6 +1978,9 @@ pub(crate) type ProcNetDevCounters = (u64, u64, u64, u64);
 pub(crate) fn parse_proc_net_dev_bytes(
     raw: &[u8],
 ) -> Option<Vec<(String, Option<ProcNetDevCounters>)>> {
+    if !raw.ends_with(b"\n") {
+        return None;
+    }
     let mut lines = raw.split(|&b| b == b'\n');
     let hdr1 = std::str::from_utf8(lines.next()?).ok()?;
     let hdr2 = std::str::from_utf8(lines.next()?).ok()?;
@@ -3940,6 +3943,10 @@ mod tests {
         assert!(parse_proc_net_dev_bytes(b"").is_none());
         assert!(parse_proc_net_dev_bytes(b"Inter-| Receive\n").is_none());
         assert!(parse_proc_net_dev_bytes(b"Inter-| Receive\n face |bytes\n").is_none());
+        assert!(parse_proc_net_dev_bytes(
+            b"Inter-| Receive\n face |bytes\n  lo: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+        )
+        .is_none());
         assert!(parse_proc_net_dev_bytes(b"linea invalida\notra invalida\n").is_none());
         assert_eq!(
             parse_proc_net_dev_bytes(

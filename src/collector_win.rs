@@ -231,17 +231,27 @@ impl NetworkCollector {
                         entry.is_wifi = row.is_wifi;
                         entry.duplex = row.duplex;
                         entry.has_own_speed = row.has_own_speed;
-                        if row.has_own_speed {
+                        if row.is_wifi {
+                            if !row.is_up {
+                                entry.negotiated_bps = 100_000_000.0;
+                                entry.speed_known = false;
+                                entry.tx_phy_mbps = 0.0;
+                                entry.rx_phy_mbps = 0.0;
+                                entry.ssid.clear();
+                                entry.signal_dbm = None;
+                            } else if row.has_own_speed && entry.last_wifi_probe_ts.is_none() {
+                                entry.negotiated_bps = row.speed_bps;
+                                entry.speed_known = true;
+                            }
+                        } else if row.has_own_speed {
                             entry.negotiated_bps = row.speed_bps;
                             entry.speed_known = true;
                             entry.inherited_duplex = None;
                             entry.inherited_speed_source = None;
-                            if !row.is_wifi {
-                                let mbps = row.speed_bps / 1_000_000.0;
-                                entry.tx_phy_mbps = mbps;
-                                entry.rx_phy_mbps = mbps;
-                            }
-                        } else if !row.is_wifi && entry.duplex != DuplexMode::Virtual {
+                            let mbps = row.speed_bps / 1_000_000.0;
+                            entry.tx_phy_mbps = mbps;
+                            entry.rx_phy_mbps = mbps;
+                        } else if entry.duplex != DuplexMode::Virtual {
                             entry.negotiated_bps = 100_000_000.0;
                             entry.speed_known = false;
                             entry.tx_phy_mbps = 0.0;
@@ -742,7 +752,7 @@ fn query_windows_if_table() -> Option<Vec<WinIfRow>> {
             let valid_speed = raw_speed > 0 && raw_speed != u64::MAX;
             // Wintun/Tailscale/TAP en Windows suelen reportar 100 Gbps o 10 Gbps sintéticos:
             // ignorarlos para heredar el techo real y Goodput de la placa física subyacente.
-            let has_own_speed = if is_tunnel_or_virtual {
+            let has_own_speed = if is_tunnel_or_virtual || !is_up {
                 false
             } else {
                 valid_speed
@@ -1054,12 +1064,11 @@ fn query_windows_sockets(
 ) -> (ProcessQueryStatus, Vec<ProcessNetInfo>) {
     let mut list = Vec::new();
     let mut pid_cache: BTreeMap<u32, String> = BTreeMap::new();
-    let mut any_ok = false;
+    let mut any_failed = false;
 
     // 1. TCP IPv4
-    if let Some(buf) = fetch_tcp_table(AF_INET as u32) {
-        any_ok = true;
-        unsafe {
+    match fetch_tcp_table(AF_INET as u32) {
+        Ok(Some(buf)) => unsafe {
             let tbl = &*(buf.as_ptr() as *const MIB_TCPTABLE_OWNER_PID);
             let rows_ptr = tbl.table.as_ptr();
             for i in 0..(tbl.dwNumEntries as usize) {
@@ -1086,13 +1095,14 @@ fn query_windows_sockets(
                     queue_bytes: 0,
                 });
             }
-        }
+        },
+        Ok(None) => {}
+        Err(_) => any_failed = true,
     }
 
     // 2. TCP IPv6
-    if let Some(buf) = fetch_tcp_table(AF_INET6 as u32) {
-        any_ok = true;
-        unsafe {
+    match fetch_tcp_table(AF_INET6 as u32) {
+        Ok(Some(buf)) => unsafe {
             let tbl = &*(buf.as_ptr() as *const MIB_TCP6TABLE_OWNER_PID);
             let rows_ptr = tbl.table.as_ptr();
             for i in 0..(tbl.dwNumEntries as usize) {
@@ -1119,13 +1129,14 @@ fn query_windows_sockets(
                     queue_bytes: 0,
                 });
             }
-        }
+        },
+        Ok(None) => {}
+        Err(_) => any_failed = true,
     }
 
     // 3. UDP IPv4
-    if let Some(buf) = fetch_udp_table(AF_INET as u32) {
-        any_ok = true;
-        unsafe {
+    match fetch_udp_table(AF_INET as u32) {
+        Ok(Some(buf)) => unsafe {
             let tbl = &*(buf.as_ptr() as *const MIB_UDPTABLE_OWNER_PID);
             let rows_ptr = tbl.table.as_ptr();
             for i in 0..(tbl.dwNumEntries as usize) {
@@ -1149,13 +1160,14 @@ fn query_windows_sockets(
                     queue_bytes: 0,
                 });
             }
-        }
+        },
+        Ok(None) => {}
+        Err(_) => any_failed = true,
     }
 
     // 4. UDP IPv6
-    if let Some(buf) = fetch_udp_table(AF_INET6 as u32) {
-        any_ok = true;
-        unsafe {
+    match fetch_udp_table(AF_INET6 as u32) {
+        Ok(Some(buf)) => unsafe {
             let tbl = &*(buf.as_ptr() as *const MIB_UDP6TABLE_OWNER_PID);
             let rows_ptr = tbl.table.as_ptr();
             for i in 0..(tbl.dwNumEntries as usize) {
@@ -1179,10 +1191,12 @@ fn query_windows_sockets(
                     queue_bytes: 0,
                 });
             }
-        }
+        },
+        Ok(None) => {}
+        Err(_) => any_failed = true,
     }
 
-    if !any_ok {
+    if any_failed {
         return (ProcessQueryStatus::SsFailed, Vec::new());
     }
 
@@ -1199,9 +1213,9 @@ fn query_windows_sockets(
     (ProcessQueryStatus::Ready, list)
 }
 
-fn fetch_tcp_table(family: u32) -> Option<Vec<u64>> {
+fn fetch_tcp_table(family: u32) -> Result<Option<Vec<u64>>, u32> {
     let mut size = 0u32;
-    let _ = unsafe {
+    let rc0 = unsafe {
         GetExtendedTcpTable(
             ptr::null_mut(),
             &mut size,
@@ -1211,8 +1225,11 @@ fn fetch_tcp_table(family: u32) -> Option<Vec<u64>> {
             0,
         )
     };
+    if rc0 != ERROR_SUCCESS && rc0 != ERROR_INSUFFICIENT_BUFFER {
+        return Err(rc0);
+    }
     if size == 0 {
-        return None;
+        return Ok(None);
     }
     let byte_len = size as usize + 1024;
     let mut buf = vec![0u64; byte_len.div_ceil(8)];
@@ -1228,15 +1245,15 @@ fn fetch_tcp_table(family: u32) -> Option<Vec<u64>> {
         )
     };
     if rc == ERROR_SUCCESS {
-        Some(buf)
+        Ok(Some(buf))
     } else {
-        None
+        Err(rc)
     }
 }
 
-fn fetch_udp_table(family: u32) -> Option<Vec<u64>> {
+fn fetch_udp_table(family: u32) -> Result<Option<Vec<u64>>, u32> {
     let mut size = 0u32;
-    let _ = unsafe {
+    let rc0 = unsafe {
         GetExtendedUdpTable(
             ptr::null_mut(),
             &mut size,
@@ -1246,8 +1263,11 @@ fn fetch_udp_table(family: u32) -> Option<Vec<u64>> {
             0,
         )
     };
+    if rc0 != ERROR_SUCCESS && rc0 != ERROR_INSUFFICIENT_BUFFER {
+        return Err(rc0);
+    }
     if size == 0 {
-        return None;
+        return Ok(None);
     }
     let byte_len = size as usize + 1024;
     let mut buf = vec![0u64; byte_len.div_ceil(8)];
@@ -1263,8 +1283,117 @@ fn fetch_udp_table(family: u32) -> Option<Vec<u64>> {
         )
     };
     if rc == ERROR_SUCCESS {
-        Some(buf)
+        Ok(Some(buf))
     } else {
-        None
+        Err(rc)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_windows_helpers_and_wifi_disconnect_propagation() {
+        let g = GUID {
+            data1: 0x0102_0304,
+            data2: 0x0506,
+            data3: 0x0708,
+            data4: [1, 2, 3, 4, 5, 6, 7, 8],
+        };
+        let gb = guid_to_bytes(g);
+        assert_eq!(&gb[0..4], &0x0102_0304u32.to_le_bytes());
+        assert_eq!(&gb[8..16], &[1, 2, 3, 4, 5, 6, 7, 8]);
+
+        let wide: Vec<u16> = "  Wi-Fi \0ignored".encode_utf16().collect();
+        assert_eq!(utf16_z_to_string(&wide), "Wi-Fi");
+        assert!(is_ignored_windows_adapter("Loopback Pseudo-Interface", ""));
+        assert!(is_ignored_windows_adapter(
+            "Ethernet",
+            "Microsoft Kernel Debug Network Adapter"
+        ));
+        assert!(!is_ignored_windows_adapter("Wi-Fi", "Intel Wi-Fi 6 AX201"));
+        assert_eq!(tcp_state_name(5), "ESTAB");
+        assert_eq!(tcp_state_name(2), "LISTEN");
+
+        // Verificar propagación histórica de WLAN a túnel y limpieza al desconectarse
+        let mut col = NetworkCollector::new();
+        col.interfaces.clear();
+        col.iface_guids.clear();
+        let t1 = BootInstant::now();
+        let mut wifi = InterfaceData::new("Wi-Fi".to_string(), 0, 0, 0, 0);
+        wifi.is_up = true;
+        wifi.is_wifi = true;
+        wifi.duplex = DuplexMode::HalfDuplexWifi;
+        wifi.speed_known = false;
+        wifi.last_sample_valid = true;
+        wifi.history.push_back(TrafficSample {
+            rx_bps: 100_000_000.0,
+            tx_bps: 0.0,
+            negotiated_bps: 100_000_000.0,
+            speed_known: false,
+            uses_wifi_rules: true,
+            uses_shared_medium: true,
+            speed_origin: SampleSpeedOrigin::OwnOrPhysical,
+            dt_secs: 1.0,
+            timestamp: Some(t1),
+        });
+        col.interfaces.insert("Wi-Fi".to_string(), wifi);
+        col.iface_guids.insert("Wi-Fi".to_string(), gb);
+
+        let mut tun = InterfaceData::new("Tailscale".to_string(), 0, 0, 0, 0);
+        tun.is_up = true;
+        tun.duplex = DuplexMode::Virtual;
+        tun.has_own_speed = false;
+        tun.inherited_duplex = Some(DuplexMode::HalfDuplexWifi);
+        tun.inherited_speed_source = Some("Wi-Fi".to_string());
+        tun.last_sample_valid = true;
+        tun.history.push_back(TrafficSample {
+            rx_bps: 220_000_000.0,
+            tx_bps: 0.0,
+            negotiated_bps: 100_000_000.0,
+            speed_known: false,
+            uses_wifi_rules: true,
+            uses_shared_medium: true,
+            speed_origin: SampleSpeedOrigin::PendingInherited(Some("Wi-Fi".to_string())),
+            dt_secs: 1.0,
+            timestamp: Some(t1),
+        });
+        col.interfaces.insert("Tailscale".to_string(), tun);
+
+        let mut by_guid = BTreeMap::new();
+        by_guid.insert(
+            gb,
+            WinWifiInfo {
+                ssid: "Casa5G".to_string(),
+                signal_dbm: Some(-55),
+                tx_phy_mbps: 300.0,
+                rx_phy_mbps: 260.0,
+                connected: true,
+            },
+        );
+        col.apply_wifi_results(WifiProbeResult {
+            requested_at: t1,
+            by_guid,
+        });
+        let tun_after = col.interfaces.get("Tailscale").unwrap();
+        assert_eq!(
+            tun_after.history.back().unwrap().negotiated_bps,
+            300_000_000.0
+        );
+        assert!(tun_after.history.back().unwrap().speed_known);
+        assert!(tun_after.is_saturated);
+
+        // Desconexión o fallo de WlanQueryInterface limpia SSID, señal y speed_known
+        let t2 = t1 + std::time::Duration::from_secs(1);
+        col.apply_wifi_results(WifiProbeResult {
+            requested_at: t2,
+            by_guid: BTreeMap::new(),
+        });
+        let wifi_after = col.interfaces.get("Wi-Fi").unwrap();
+        assert!(!wifi_after.speed_known);
+        assert!(wifi_after.ssid.is_empty());
+        assert_eq!(wifi_after.signal_dbm, None);
+        assert_eq!(wifi_after.tx_phy_mbps, 0.0);
     }
 }

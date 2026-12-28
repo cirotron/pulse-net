@@ -866,9 +866,14 @@ impl WinAppState {
         }
 
         match vk {
-            0x51 | VK_ESCAPE => unsafe {
-                PostQuitMessage(0);
-            },
+            0x51 | VK_ESCAPE => {
+                if self.pending_screenshot {
+                    self.render_frame();
+                }
+                unsafe {
+                    PostQuitMessage(0);
+                }
+            }
             VK_SPACE => self.toggle_freeze(),
             0x4F => {
                 // O
@@ -1347,4 +1352,25 @@ pub fn run(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_win_app_helpers() {
+        let wide = to_wide_null("Pulse-Net");
+        assert_eq!(wide.last(), Some(&0));
+        assert_eq!(
+            String::from_utf16_lossy(&wide[..wide.len() - 1]),
+            "Pulse-Net"
+        );
+        // Coordenadas firmadas (incluyendo monitores con coordenadas negativas)
+        let packed = ((-120i16 as u16) as usize) | (((-45i16 as u16) as usize) << 16);
+        assert_eq!(loword(packed), -120);
+        assert_eq!(hiword(packed), -45);
+        let (w, h) = client_to_window_size(880, 464, WS_OVERLAPPEDWINDOW, WS_EX_APPWINDOW);
+        assert!(w >= 880 && h >= 464);
+    }
 }

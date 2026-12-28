@@ -18,7 +18,7 @@ Monitor gráfico nativo ultraliviano para **Linux (X11)** y **Windows (Win32)** 
 
 `pulse-net` está diseñado para monitorear el tráfico **RX / TX** de cada interfaz de red con **escala fija (`Unscaled`) donde el 100% equivale a la capacidad negociada del vínculo o al ancho de banda contratado al ISP**, contemplando enlaces **Half-Duplex (Wi-Fi 802.11 CSMA/CA)** y **Full-Duplex (Ethernet)**.
 
-Gracias a su pipeline 2D puro en CPU (`tiny-skia` + `ab_glyph` + `x11rb` en Linux o Win32 `StretchDIBits` en Windows, sin dependencias de Vulkan ni OpenGL), opera con una huella aproximada de **8–12 MB de RAM RSS** y **~1–3% de CPU** (≈2.2% típico; ver [comparativa completa](docs/BENCHMARKS_AND_COMPARISON.md)).
+Gracias a su pipeline 2D puro en CPU (`tiny-skia` + `ab_glyph` + `x11rb` en Linux o Win32 `StretchDIBits` en Windows, sin dependencias de Vulkan ni OpenGL), en Linux opera con una huella aproximada de **8–12 MB de RAM RSS** y **~1–3% de CPU** (≈2.2% típico; ver [comparativa completa en Linux](docs/BENCHMARKS_AND_COMPARISON.md)).
 
 El proyecto está unificado en una única rama de desarrollo principal (**`main`**) con soporte **multi-call y flag `--minimal`**:
 * **Modo Completo (`pulse-net` o `pnet`):** Incluye todos los chiches visuales e interactivos inspirados en **Solaris, NeXTSTEP/macOS, OS/2 Warp, BeOS, IRIX, BSD/X11 y Windows NT-11**.
@@ -84,13 +84,13 @@ El proyecto está unificado en una única rama de desarrollo principal (**`main`
 | **`O`** | Alternar estilo de gráfico: **Clásico Pulse** $\leftrightarrow$ **Simétrico Opuesto (`wmnet`)** |
 | **`L`** | Alternar tipo de escala del eje Y: **Lineal** $\leftrightarrow$ **Logarítmica ($\log_{10}$)** |
 | **`M` / `D`** | Alternar modo **Mini-Desklet compacto** flotante (*Always-on-Top*, primera interfaz visible) |
-| **`P`** | Mostrar u ocultar el **cajón de procesos y sockets activos** (`ss -tupn`, deshabilitado en `--minimal`) |
+| **`P`** | Mostrar u ocultar el **cajón de procesos y sockets activos** (`ss -tupn` en Linux / IP Helper API en Windows, deshabilitado en `--minimal`) |
 | **Doble Clic en un Gráfico** | Aislar **únicamente ese gráfico** achicando la ventana (o restaurar todas las interfaces) |
 | **Clic Izquierdo en Eje Y** | Abrir el selector interactivo de escala del 100% (admite escritura manual de $0.1$ a $10\,000\,000$ Mbps, redondeada a 3 decimales, + `Enter`) |
 | **Rueda del Mouse en Eje Y** | Subir / bajar instantáneamente entre escalas predefinidas |
 | **Clic Derecho en Eje Y / Selector** | Ciclar rápidamente al siguiente preset de escala (también funciona haciendo clic derecho sobre el selector de escala abierto) |
 | **Clic Derecho en la Ventana** | Abrir menú contextual rápido (**Guardar captura `.png`**, pausar, estilo, escala, tema, Mini-Desklet, procesos; en Mini-Desklet muestra solo captura, pausar y salir de Mini-Desklet; fuera del eje Y y del selector, cierra el selector de escala si estaba abierto) |
-| **`S` / `F12`** | Guardar captura limpia de la ventana en `.png` (en `$XDG_PICTURES_DIR`, `user-dirs.dirs`, `~/Imágenes`, `~/Pictures` o `$HOME`; funciona también en pausa y Mini-Desklet) |
+| **`S` / `F12`** | Guardar captura limpia de la ventana en `.png` (en `$XDG_PICTURES_DIR` / `user-dirs.dirs` / `~/Imágenes` / `~/Pictures` en Linux, o `%USERPROFILE%\Pictures` / `Desktop` en Windows; funciona también en pausa y Mini-Desklet) |
 | **`U`** | Ciclar modos de escala del eje Y |
 | **`H`** | Mostrar u ocultar la curva de ocupación total Half-Duplex ($\text{RX} + \text{TX}$, solo estilo Clásico; Wi-Fi, túneles sobre Wi-Fi y Ethernet half-duplex) |
 | **`T`** | Alternar tema: **Oscuro Moderno** $\leftrightarrow$ **Clásico Claro** |
@@ -111,9 +111,9 @@ pnet [OPCIONES] [INTERFAZ]
 
 | Opción / Argumento | Descripción |
 | :--- | :--- |
-| `[INTERFAZ]` | Opcional: iniciar mostrando únicamente esa interfaz (ej. `wlp3s0`, `enp0s31f6`; las interfaces excluidas `lo`, `veth*`, `br-*` y `docker*` figurarán como «no disponible» aunque existan) |
+| `[INTERFAZ]` | Opcional: iniciar mostrando únicamente esa interfaz (ej. `wlp3s0`, `enp0s31f6`, `Wi-Fi`; las interfaces excluidas —en Linux `lo`, `veth*`, `br-*`, `docker*`; en Windows loopback y filtros/pseudo-adaptadores— figurarán como «no disponible» aunque existan) |
 | `--minimal` | Iniciar en modo minimalista puro (sin LEDs, peak hold, cajón de procesos, alerta de saturación ni crosshair) |
-| `-a`, `--all` | Mostrar todas las interfaces detectadas, incluyendo inactivas `DOWN` (excluye siempre `lo`, `veth*`, `br-*` y `docker*`) |
+| `-a`, `--all` | Mostrar todas las interfaces detectadas, incluyendo inactivas `DOWN` (excluyendo loopback y pseudo-interfaces del sistema) |
 | `-i`, `--isp <MBPS>` | Fijar el 100% de la escala al ancho de banda ISP en Mbps (ej. `--isp 300`) |
 | `-c`, `--classic`, `--light` | Iniciar con el tema claro clásico |
 | `-g`, `--goodput` | Fijar el 100% al Goodput estimado CSMA/CA (65% PHY en Wi-Fi) |
